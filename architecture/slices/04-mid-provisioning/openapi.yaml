@@ -1,76 +1,77 @@
 openapi: 3.1.0
 info:
-  title: MID Provisioning API
-  version: 1.0.0
-  summary: Read and safely reconcile acquirer provisioning requests
+  title: Platform Configuration and Credential API
+  version: 2.0.0
+  summary: Read PFC readiness metadata and securely retrieve active location credentials
+  description: >
+    Credentials are retrieved from the acquirer using both MER ID and PFC ID.
+    The response is restricted to authorized backend clients and must never be
+    cached, logged, sent to a browser, or placed in events.
 security:
-  - OAuth2: [provisioning:read]
+  - OAuth2: [pfc:read]
 paths:
-  /v1/provisioning-requests/{requestId}:
+  /v1/merchants/{merId}/platform-configurations/{pfcId}/metadata:
     parameters:
-      - name: requestId
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
+      - $ref: '#/components/parameters/MerId'
+      - $ref: '#/components/parameters/PfcId'
     get:
-      operationId: getProvisioningRequest
-      summary: Read an authorized provisioning request status
+      operationId: getPlatformConfigurationMetadata
+      summary: Read PFC type and readiness without credential material
       responses:
         '200':
-          description: Safe, normalized provisioning request projection.
+          description: Safe PFC metadata.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ProvisioningRequest'
+                $ref: '#/components/schemas/PlatformConfigurationMetadata'
         '403':
           $ref: '#/components/responses/Problem'
         '404':
           $ref: '#/components/responses/Problem'
-  /v1/provisioning-requests/{requestId}/reconciliation:
-    post:
-      operationId: reconcileProvisioningRequest
-      summary: Request an audited host-status reconciliation for an ambiguous result
+  /v1/merchants/{merId}/platform-configurations/{pfcId}:
+    parameters:
+      - $ref: '#/components/parameters/MerId'
+      - $ref: '#/components/parameters/PfcId'
+    get:
+      operationId: retrievePlatformConfigurationCredentials
+      summary: Retrieve an active PFC for an authorized backend payment integration
+      description: >
+        Not for browser, merchant, staff UI, or generic gateway clients.
+        Credential material is returned only after MER/PFC association and
+        native active status are verified. The backend must keep the response
+        in memory only and use it for the authorized payment integration.
       security:
-        - OAuth2: [provisioning:reconcile]
-      parameters:
-        - name: requestId
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-        - $ref: '#/components/parameters/IdempotencyKey'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [reasonCode]
-              properties:
-                reasonCode:
-                  type: string
-                  pattern: '^[A-Z0-9_]{2,64}$'
+        - OAuth2: [pfc:credential:read]
       responses:
-        '202':
-          description: Reconciliation request durably accepted.
+        '200':
+          description: Sensitive credential response; never cache or log.
+          headers:
+            Cache-Control:
+              schema:
+                const: no-store, private
+            Pragma:
+              schema:
+                const: no-cache
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ReconciliationAccepted'
+                $ref: '#/components/schemas/PlatformConfigurationCredentials'
         '403':
           $ref: '#/components/responses/Problem'
         '404':
-          $ref: '#/components/responses/Problem'
-        '409':
-          description: Request is not in an ambiguous state.
+          description: MER/PFC association does not exist or is not visible.
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '409':
+          description: Merchant or PFC is not active or retrieval is not yet permitted.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '502':
+          $ref: '#/components/responses/Problem'
 components:
   securitySchemes:
     OAuth2:
@@ -79,64 +80,88 @@ components:
         clientCredentials:
           tokenUrl: /oauth2/token
           scopes:
-            provisioning:read: Read authorized provisioning status.
-            provisioning:reconcile: Request an audited reconciliation operation.
+            pfc:read: Read PFC metadata for authorized merchants.
+            pfc:credential:read: Retrieve active PFC credentials from an authorized backend workload.
   parameters:
-    IdempotencyKey:
-      name: Idempotency-Key
-      in: header
+    MerId:
+      name: merId
+      in: path
       required: true
       schema:
-        type: string
-        minLength: 16
-        maxLength: 128
+        $ref: '#/components/schemas/ProviderResourceId'
+    PfcId:
+      name: pfcId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/ProviderResourceId'
   responses:
     Problem:
-      description: RFC 7807 Problem Details.
+      description: RFC 7807 Problem Details; no secrets or provider bodies.
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
   schemas:
-    ProvisioningRequest:
+    ProviderResourceId:
+      type: string
+      minLength: 1
+      maxLength: 128
+      pattern: '^[A-Za-z0-9_-]+$'
+    PlatformConfigurationMetadata:
       type: object
       additionalProperties: false
-      required: [requestId, applicationId, status, attempt, createdAt, updatedAt]
+      required: [merId, pfcId, providerType, nativeStatus, retrievalState]
       properties:
-        requestId:
+        merId:
+          $ref: '#/components/schemas/ProviderResourceId'
+        pfcId:
+          $ref: '#/components/schemas/ProviderResourceId'
+        providerType:
           type: string
-          format: uuid
-        applicationId:
-          type: string
-          format: uuid
-        status:
-          type: string
-          enum: [ACCEPTED, SUBMITTED, PROVISIONED, FAILED, AMBIGUOUS, MANUAL_REVIEW]
-        attempt:
-          type: integer
-          minimum: 1
-        merchantId:
+          maxLength: 64
+        credentialType:
           type: [string, 'null']
-          format: uuid
-        reasonCode:
-          type: [string, 'null']
-        createdAt:
+          enum: [CARD, ACH, OTHER, null]
+        nativeStatus:
           type: string
-          format: date-time
+          maxLength: 64
+        retrievalState:
+          type: string
+          enum: [NOT_REQUESTED, PENDING, AVAILABLE, FAILED]
         updatedAt:
-          type: string
+          type: [string, 'null']
           format: date-time
-    ReconciliationAccepted:
+    PlatformConfigurationCredentials:
       type: object
-      required: [requestId, status, correlationId]
+      additionalProperties: false
+      required: [merId, pfcId, providerType, credentialType, nativeStatus, credentialValues]
       properties:
-        requestId:
+        merId:
+          $ref: '#/components/schemas/ProviderResourceId'
+        pfcId:
+          $ref: '#/components/schemas/ProviderResourceId'
+        providerType:
           type: string
-          format: uuid
-        status:
-          const: RECONCILIATION_QUEUED
-        correlationId:
+          maxLength: 64
+        credentialType:
           type: string
+          enum: [CARD, ACH, OTHER]
+        nativeStatus:
+          const: ACTIVE
+        credentialValues:
+          type: object
+          minProperties: 1
+          additionalProperties:
+            type: string
+            minLength: 1
+          description: >
+            Sensitive provider credential values. Schema intentionally has no
+            example or provider-specific field names. Never persist in app SQL,
+            publish to Kafka, log, trace, cache, or return to a browser.
+        issuedAt:
+          type: [string, 'null']
+          format: date-time
     Problem:
       type: object
       required: [type, title, status]

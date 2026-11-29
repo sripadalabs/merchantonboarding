@@ -1,85 +1,78 @@
-# Event Catalog and Messaging Conventions
+# Acquirer Boarding Event Catalog
 
-## Topic and message conventions
+## Topic and ownership conventions
 
-Kafka Topic names use lowercase dotted segments:
+Kafka topics use lowercase dotted names:
 
 - Commands: `acquirer.onboarding.<domain>.commands.v1`
 - Events: `acquirer.onboarding.<domain>.events.v1`
-- Retry and dead-letter topics append `.retry` or `.dlq` to the canonical topic; they retain the same message schema and original routing metadata.
+- Retry and dead-letter topics append `.retry` or `.dlq` to the canonical topic.
 
-For a **command**, `<domain>` identifies the target bounded context that owns and handles the requested operation. For an **event**, `<domain>` identifies the bounded context that committed and publishes the fact. The orchestrator therefore publishes commands to the target slice's `.commands.v1` topic and consumes each producer's `.events.v1` topic. The bounded contexts are `orchestrator`, `intake`, `compliance`, `underwriting`, `provisioning`, `settlement`, and the `notification` integration. Do not publish one domain's event under another domain's topic. Topics have explicit retention, partition count, replication, ACL, and schema compatibility settings provisioned as infrastructure-as-code. Use `sagaId` as the key for journey-ordered messages; use the owned aggregate ID when per-aggregate ordering is required. Do not rely on global ordering across partitions.
+For commands, `<domain>` is the owning target. For events, it is the producer that committed the fact. Acquirer BAP/MER wire formats and endpoint behavior remain behind the versioned `AcquirerBoardingAdapter`; these internal event schemas are not vendor payload copies. Topics are provisioned with explicit ACLs, retention, partitions, replication, and schema compatibility. Partition by BAP/journey ID for parent ordering; MER-specific order is tracked per child and must not be inferred across partitions.
 
-Commands express intent and target one owning service. Events are immutable facts and are emitted only after the owner commits the fact. Event names use past tense; command names use imperative intent. Consumers must tolerate duplicates and out-of-order delivery, verify correlation/causation, and reject unsupported schema versions visibly.
+The acquirer sends callbacks over the configured verified inbound endpoint. The adapter verifies the provider's configured authentication/integrity profile, normalizes the verified callback, and commits it through the orchestrator's PostgreSQL inbox/outbox. Only sanitized facts are published internally. Callback IDs/action IDs are deduplication keys; no raw callback body or hosted launch URL is sent to Kafka.
 
 ## CloudEvents envelope
 
-Use CloudEvents 1.0 JSON structured content for Kafka values. The event body is versioned independently from the envelope. Standard Kafka headers carry W3C trace context (`traceparent`, `tracestate`) and the following required routing fields; duplicate the IDs in the envelope when a consumer needs to preserve them after republishing.
+Use CloudEvents 1.0 JSON structured content for Kafka values. W3C `traceparent`/`tracestate` are carried in Kafka headers. Standard envelope and routing fields are:
 
 ```json
 {
   "specversion": "1.0",
   "id": "018f0000-0000-7000-8000-000000000001",
-  "source": "urn:acquirer:onboarding:compliance",
-  "type": "com.acquirer.onboarding.compliance.kyb-passed.v1",
-  "subject": "journeys/018f0000-0000-7000-8000-000000000002",
+  "source": "urn:acquirer:onboarding:orchestrator",
+  "type": "com.acquirer.onboarding.orchestrator.merchant-location-status-observed.v1",
   "time": "2026-01-15T10:30:00Z",
   "datacontenttype": "application/json",
-  "dataschema": "urn:acquirer:schema:onboarding:kyb-passed:v1",
-  "tenantid": "tenant-opaque-id",
+  "dataschema": "urn:acquirer:schema:onboarding/merchant-location-status-observed/v1",
+  "tenantid": "opaque-tenant-reference",
   "correlationid": "018f0000-0000-7000-8000-000000000003",
   "sagaid": "018f0000-0000-7000-8000-000000000002",
-  "idempotencykey": "kyb:application-opaque-id:attempt-1",
+  "idempotencykey": "opaque-provider-action-reference",
+  "causationid": "018f0000-0000-7000-8000-000000000004",
   "data": {
-    "applicationId": "018f0000-0000-7000-8000-000000000004",
-    "verificationCaseId": "018f0000-0000-7000-8000-000000000005",
-    "outcome": "PASSED",
-    "policyVersion": "2026-01"
+    "boardingApplicationId": "opaque-bap-reference",
+    "merchantId": "opaque-mer-reference",
+    "nativeStatus": "ACTIVE",
+    "platformConfigurationIds": ["opaque-pfc-reference"]
   }
 }
 ```
 
-`dataschema` is a stable schema identifier; production registry resolution is configured by the platform schema registry. Required message metadata:
+`BAP`, `MER`, and `PFC` identifiers are opaque acquirer references. Event data must not include contact/owner/address fields, hosted URLs, raw provider payloads, credential values, vault secrets, or cardholder data.
 
-| Field/header | Requirement |
-|---|---|
-| `eventId` / CloudEvents `id` | Globally unique and stable across delivery retries |
-| `correlationId` / `correlationid` | Stable request/journey interaction correlation |
-| `sagaId` / `sagaid` | Stable onboarding journey identifier |
-| `idempotencyKey` / `idempotencykey` | Stable for the same requested business effect |
-| `causationId` | ID of the command/event that directly caused this message |
-| `tenantId` / `tenantid` | Opaque tenant scope; validated against authenticated producer |
-| `traceparent`, optional `tracestate` | W3C Trace Context; never place personal data in baggage |
-| `schemaVersion` | Major version in event type/topic and schema registry |
+## Internal event catalog
 
-## Domain event catalog
-
-Names below are canonical event types; each event is published on the owning domain's `.events.v1` topic. Payload schemas contain opaque IDs, enumerated outcomes, policy versions, and timestamps only unless a slice contract explicitly classifies a necessary field.
-
-| Owner | Event | Meaning / principal consumer |
+| Owning context | Event | Contract meaning |
 |---|---|---|
-| Intake | `ApplicationSubmitted` | Application accepted; orchestrator starts journey |
-| Intake | `ApplicationAmended` | Merchant changed a permitted field; orchestrator records revision |
-| Compliance | `KYBPassed`, `KYBFailed`, `KYBRemediationRequested`, `KYBManualReview` | KYB result; orchestrator advances or routes |
-| Compliance | `KYCPassed`, `KYCFailed`, `KYCRemediationRequested`, `KYCManualReview` | KYC result; orchestrator advances or routes |
-| Compliance | `RemediationEvidenceReceived` | Evidence is available by opaque reference |
-| Underwriting | `UnderwritingApproved`, `UnderwritingDeclined`, `UnderwritingManualReview` | Final or escalated risk decision |
-| Provisioning | `MIDProvisioned`, `ProvisioningFailed`, `ProvisioningException` | Acquirer provisioning result |
-| Settlement | `SettlementBankValidated`, `SettlementBankValidationFailed` | Bank ownership/validity result; no credentials |
-| Settlement | `TerminalRequestAccepted`, `TerminalRequestFailed` | Terminal request result |
-| Orchestrator | `JourneyStarted`, `JourneyStateChanged`, `OnboardingActivated`, `OnboardingRejected` | Journey lifecycle projection for subscribers |
-| Notification integration | `NotificationRequested`, `NotificationDelivered`, `NotificationFailed` | Delivery lifecycle; no message body or contact details in events |
+| Merchant intake | `BoardingApplicationCreated` | Synchronous acquirer create succeeded; carries BAP ID/reference and initial MER IDs/references/native statuses; never application PII or hosted URL |
+| Orchestrator | `AcquirerApplicationStatusObserved` | Verified BAP callback status, bounded native status/description code and action ID; preserves acquirer status separately from internal state |
+| Orchestrator | `MerchantLocationAdded` | Verified hosted-flow add callback established a new child MER ID/reference |
+| Orchestrator | `MerchantLocationRemoved` | Verified remove callback set the identified MER inactive; historical child retained |
+| Orchestrator | `MerchantLocationStatusObserved` | Native status change for one MER and its PFC metadata IDs/types only |
+| Orchestrator | `BoardingJourneyStateChanged` | Internal parent projection changed; not an acquirer-native status |
+| Orchestrator | `MerchantLocationLifecycleChanged` | Internal child projection changed; not an acquirer-native status |
+| Provisioning | `PlatformConfigurationCredentialsAvailable` | Credential retrieval and vault write succeeded; contains MER/PFC IDs, credential type, and opaque vault reference only |
+| Provisioning | `PlatformConfigurationRetrievalFailed` | Bounded failure code and identifiers for retry/operations; contains no provider response/secret |
+| Location setup | `LocationSetupProfileChanged` | Non-sensitive payment-method/product request codes changed for a location |
 
-## Domain command catalog
+Acquirer-native callback values are preserved as bounded strings (and optionally a redacted description code) to allow provider evolution; unknown values are never treated as approved/active. The platform does not publish separate KYB, KYC, bureau, bank-validation, or internal underwriting-decision events for this acquirer flow.
 
-Commands follow the same naming and ownership rules and use the domain `.commands.v1` topic. Orchestrator-emitted commands include `StartKYBVerification`, `StartKYCVerification`, `RequestRemediation`, `CreateManualReviewTask`, `ProvisionMID`, `ValidateSettlementBank`, `RequestTerminal`, `SendNotification`, and `CancelProviderOperation`. Each command includes the target aggregate reference, correlation/saga/idempotency metadata, requested-at time, and only the minimal data required by its target owner.
+## Command catalog
 
-## Delivery, retries, and DLQ
+Commands target one owning context and express intent:
 
-The producer writes the aggregate change and outbox record atomically. A publisher claims due rows with bounded leases, publishes, then marks success; a crash between Kafka acknowledgement and marking success may duplicate the event. Consumer processing inserts the inbox deduplication key and commits its domain effect and resulting outbox records atomically. Reprocessing an already completed inbox key is a no-op with a measurable duplicate counter.
+- `CreateBoardingApplication` — sent synchronously through the adapter port; request data includes the minimum partner-captured application fields, and the response returns BAP/MER IDs. Personal data is not transported over Kafka for this action.
+- `OpenHostedOnboarding` — authorized launch lookup by internal BAP reference; returns a short-lived acquirer URL only over TLS to the merchant session, never over Kafka.
+- `RetrievePlatformConfigurationCredentials` — secure provisioning command containing MER ID and PFC ID only; the secret returned by the acquirer is handed directly to the approved vault adapter.
+- `ReconcileBoardingApplication` / `ReconcilePlatformConfiguration` — audited reads keyed by opaque provider IDs/references; no repeat create or credential publication.
 
-Transient failures use bounded exponential backoff with jitter and a maximum age; deterministic schema/validation errors are not retried indefinitely. After the configured retry budget, route the original envelope plus failure metadata to the topic-specific DLQ, alert the owning team, and preserve the original event ID and trace context. DLQ replay is an audited operator action with a replay reason and idempotency preservation; never edit a message in place or silently discard poison messages.
+## Callback verification, delivery, and DLQ
 
-## Compatibility rules
+Before state mutation, verify the configured provider authentication/integrity mechanism, request size, content type, timestamp/replay window where supplied, BAP-to-MER relationship, and allowed action family. Do not invent a signature header or algorithm: use the versioned acquirer profile populated from its onboarding/security contract, fail closed when no verifiable profile is configured, and document key rotation. Deduplicate by `(provider, actionId, actionType)`; if a callback family lacks an action ID, use a keyed digest of the canonical verified payload and provider timestamp with bounded retention. A byte-different repeat under the same action ID is a security anomaly. Acknowledge only after durable inbox/projection/outbox commit; duplicates return the original accepted outcome.
 
-Additive optional fields and new event types are backward compatible when defaults are safe. Do not rename/remove fields, change field meaning, loosen an enum in a way that breaks consumers, or change key/ordering semantics without a major version and migration plan. Contract tests validate producer payloads against registered schemas and consumer compatibility in CI. Unknown enum values are handled explicitly as unsupported outcomes and sent to a review/error path, not interpreted as success.
+Outbox and inbox commit atomically with the corresponding records. Delivery is at least once; consumers deduplicate by `eventId` and preserve BAP/MER causality. Retry transient errors with bounded backoff and jitter; quarantine malformed, unverifiable, unknown action, or unsupported schema messages with redacted metadata and an alert. DLQ replay is a privileged, audited action; never rewrite or silently discard a callback. Out-of-order callbacks are retained for audit but cannot regress an entity projection.
+
+## Schema and compatibility rules
+
+Additive optional fields and new event types are backward compatible when safe. Do not change the meaning of native status values, collapse parent and child status, remove callback action identity, or turn a vault reference into a credential value. Version incompatible contracts under a new major topic/schema. Adapter-specific status mapping is configuration-versioned, tested against sanitized fixtures, and never broadened by guessing unknown values.

@@ -1,116 +1,57 @@
 openapi: 3.1.0
 info:
-  title: KYB/KYC Compliance API
-  version: 1.0.0
-  summary: Read verification cases and submit remediation evidence references
+  title: Acquirer BAP Status API
+  version: 2.0.0
+  summary: Read acquirer-managed BAP progress and native status history
 security:
-  - OAuth2: [compliance:read]
+  - OAuth2: [boarding:read]
 paths:
-  /v1/cases/{caseId}:
+  /v1/boarding-applications/{bapId}/status:
     parameters:
-      - name: caseId
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
+      - $ref: '#/components/parameters/BapId'
     get:
-      operationId: getVerificationCase
-      summary: Read an authorized, normalized verification case
+      operationId: getBapStatus
+      summary: Read the acquirer-native parent application status
       responses:
         '200':
-          description: Verification case projection without raw provider data.
+          description: Native BAP status, description, and last observed time.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/VerificationCase'
-        '401':
-          $ref: '#/components/responses/Problem'
+                $ref: '#/components/schemas/BapStatus'
         '403':
           $ref: '#/components/responses/Problem'
         '404':
           $ref: '#/components/responses/Problem'
-  /v1/cases/{caseId}/evidence:
-    post:
-      operationId: submitRemediationEvidence
-      summary: Attach authorized opaque evidence references to a remediation case
-      security:
-        - OAuth2: [compliance:evidence:write]
+  /v1/boarding-applications/{bapId}/status-history:
+    parameters:
+      - $ref: '#/components/parameters/BapId'
+    get:
+      operationId: listBapStatusHistory
+      summary: Read paginated, redacted status/action history
       parameters:
-        - name: caseId
-          in: path
-          required: true
+        - name: cursor
+          in: query
           schema:
             type: string
-            format: uuid
-        - $ref: '#/components/parameters/IdempotencyKey'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/EvidenceSubmission'
+            maxLength: 256
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
       responses:
-        '202':
-          description: Evidence references accepted for validation.
+        '200':
+          description: Ordered native BAP observations; not an internal workflow enum.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/EvidenceAccepted'
-        '400':
-          $ref: '#/components/responses/Problem'
+                $ref: '#/components/schemas/BapStatusHistory'
         '403':
           $ref: '#/components/responses/Problem'
         '404':
-          $ref: '#/components/responses/Problem'
-        '409':
-          description: Case is not awaiting remediation or is stale.
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-  /v1/cases/{caseId}/reviews:
-    post:
-      operationId: recordComplianceReview
-      summary: Record authorized compliance adjudication
-      security:
-        - OAuth2: [compliance:review]
-      parameters:
-        - name: caseId
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-        - $ref: '#/components/parameters/IdempotencyKey'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [decision, reasonCode, expectedVersion]
-              properties:
-                decision:
-                  type: string
-                  enum: [PASS, FAIL, REQUEST_REMEDIATION, ESCALATE]
-                reasonCode:
-                  type: string
-                  pattern: '^[A-Z0-9_]{2,64}$'
-                expectedVersion:
-                  type: integer
-                  minimum: 0
-      responses:
-        '202':
-          description: Review decision accepted and event will be emitted after commit.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ReviewAccepted'
-        '409':
-          $ref: '#/components/responses/Problem'
-        '403':
           $ref: '#/components/responses/Problem'
 components:
   securitySchemes:
@@ -120,18 +61,17 @@ components:
         clientCredentials:
           tokenUrl: /oauth2/token
           scopes:
-            compliance:read: Read authorized compliance cases.
-            compliance:evidence:write: Submit evidence for authorized remediation.
-            compliance:review: Record compliance review decisions.
+            boarding:read: Read authorized BAP status and status history.
   parameters:
-    IdempotencyKey:
-      name: Idempotency-Key
-      in: header
+    BapId:
+      name: bapId
+      in: path
       required: true
       schema:
         type: string
-        minLength: 16
+        minLength: 1
         maxLength: 128
+        pattern: '^[A-Za-z0-9_-]+$'
   responses:
     Problem:
       description: RFC 7807 Problem Details.
@@ -140,83 +80,70 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
   schemas:
-    VerificationCase:
+    NativeStatus:
+      type: string
+      minLength: 1
+      maxLength: 64
+      description: Acquirer-provided status. Unknown values remain visible as unmapped.
+    BapStatus:
       type: object
       additionalProperties: false
-      required: [caseId, applicationId, stage, status, attempt, policyVersion, updatedAt]
+      required: [bapId, nativeStatus, observedAt]
       properties:
-        caseId:
+        bapId:
           type: string
-          format: uuid
-        applicationId:
+        partnerReference:
           type: string
-          format: uuid
-        stage:
-          type: string
-          enum: [KYB, KYC]
-        status:
-          type: string
-          enum: [REQUESTED, IN_PROGRESS, PASSED, FAILED, REMEDIATION_REQUIRED, MANUAL_REVIEW, CLOSED]
-        attempt:
-          type: integer
-          minimum: 0
-        policyVersion:
-          type: string
-        reasonCodes:
-          type: array
-          items:
-            type: string
-        dueAt:
+          maxLength: 128
+        applicationType:
+          const: PARTIAL
+        nativeStatus:
+          $ref: '#/components/schemas/NativeStatus'
+        nativeStatusDescription:
           type: [string, 'null']
-          format: date-time
-        updatedAt:
+          maxLength: 256
+          description: Untrusted, escaped display text supplied by acquirer.
+        previousNativeStatus:
+          type: [string, 'null']
+        previousNativeStatusDescription:
+          type: [string, 'null']
+          maxLength: 256
+        observedAt:
           type: string
           format: date-time
-    EvidenceSubmission:
+        internalProjection:
+          type: string
+          enum: [ACQUIRER_IN_PROGRESS, BAP_PARTIALLY_APPROVED, BAP_APPROVED, UNMAPPED]
+          description: Platform projection, not the provider status.
+    BapStatusObservation:
       type: object
       additionalProperties: false
-      required: [expectedVersion, evidence]
+      required: [nativeStatus, actionType, observedAt]
       properties:
-        expectedVersion:
-          type: integer
-        evidence:
-          type: array
-          minItems: 1
-          maxItems: 20
-          items:
-            type: object
-            additionalProperties: false
-            required: [evidenceCode, evidenceReference]
-            properties:
-              evidenceCode:
-                type: string
-                pattern: '^[A-Z0-9_]{2,64}$'
-              evidenceReference:
-                type: string
-                description: Opaque encrypted Blob Store reference.
-    EvidenceAccepted:
-      type: object
-      required: [caseId, status, acceptedAt]
-      properties:
-        caseId:
+        nativeStatus:
+          $ref: '#/components/schemas/NativeStatus'
+        nativeStatusDescription:
+          type: [string, 'null']
+          maxLength: 256
+        previousNativeStatus:
+          type: [string, 'null']
+        actionType:
           type: string
-          format: uuid
-        status:
-          const: RECEIVED
-        acceptedAt:
+          maxLength: 64
+        observedAt:
           type: string
           format: date-time
-    ReviewAccepted:
+    BapStatusHistory:
       type: object
-      required: [caseId, status, correlationId]
+      additionalProperties: false
+      required: [items]
       properties:
-        caseId:
-          type: string
-          format: uuid
-        status:
-          const: ACCEPTED
-        correlationId:
-          type: string
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/BapStatusObservation'
+        nextCursor:
+          type: [string, 'null']
     Problem:
       type: object
       required: [type, title, status]

@@ -1,56 +1,45 @@
 asyncapi: 2.6.0
 info:
-  title: MID Provisioning Messaging
-  version: 1.0.0
-  description: Idempotent acquirer MID provisioning commands and normalized outcomes.
+  title: Platform Configuration and Credential Messaging
+  version: 2.0.0
+  description: >
+    Retrieves active PFC credentials by MER/PFC identifiers. Kafka messages carry
+    metadata and secret-vault references only; credential values are prohibited.
 defaultContentType: application/cloudevents+json
 channels:
   acquirer.onboarding.provisioning.commands.v1:
-    description: Provisioning and cancellation intents from the orchestrator.
+    description: Restricted PFC retrieval intent from the orchestrator.
     subscribe:
-      operationId: consumeProvisioningCommand
+      operationId: consumePfcRetrievalCommand
       message:
-        oneOf:
-          - $ref: '#/components/messages/ProvisionMID'
-          - $ref: '#/components/messages/CancelProvisioning'
+        $ref: '#/components/messages/RetrievePlatformConfigurationCredentials'
   acquirer.onboarding.provisioning.events.v1:
-    description: Committed provisioning request outcomes.
+    description: Retrieval outcomes with opaque vault reference or bounded failure code.
     publish:
-      operationId: publishProvisioningOutcome
+      operationId: publishPfcRetrievalOutcome
       message:
         oneOf:
-          - $ref: '#/components/messages/MIDProvisioned'
-          - $ref: '#/components/messages/ProvisioningFailed'
-          - $ref: '#/components/messages/ProvisioningException'
+          - $ref: '#/components/messages/PlatformConfigurationCredentialsAvailable'
+          - $ref: '#/components/messages/PlatformConfigurationRetrievalFailed'
 components:
   messages:
-    ProvisionMID:
-      name: ProvisionMID
+    RetrievePlatformConfigurationCredentials:
+      name: RetrievePlatformConfigurationCredentials
       contentType: application/cloudevents+json
       payload:
-        $ref: '#/components/schemas/ProvisionMID'
-    CancelProvisioning:
-      name: CancelProvisioning
+        $ref: '#/components/schemas/RetrievePlatformConfigurationCredentials'
+    PlatformConfigurationCredentialsAvailable:
+      name: PlatformConfigurationCredentialsAvailable
       contentType: application/cloudevents+json
       payload:
-        $ref: '#/components/schemas/CancelProvisioning'
-    MIDProvisioned:
-      name: MIDProvisioned
+        $ref: '#/components/schemas/PlatformConfigurationCredentialsAvailable'
+    PlatformConfigurationRetrievalFailed:
+      name: PlatformConfigurationRetrievalFailed
       contentType: application/cloudevents+json
       payload:
-        $ref: '#/components/schemas/ProvisioningOutcome'
-    ProvisioningFailed:
-      name: ProvisioningFailed
-      contentType: application/cloudevents+json
-      payload:
-        $ref: '#/components/schemas/ProvisioningOutcome'
-    ProvisioningException:
-      name: ProvisioningException
-      contentType: application/cloudevents+json
-      payload:
-        $ref: '#/components/schemas/ProvisioningOutcome'
+        $ref: '#/components/schemas/PlatformConfigurationRetrievalFailed'
   schemas:
-    Envelope:
+    CloudEvent:
       type: object
       required: [specversion, id, source, type, time, datacontenttype, correlationid, sagaid, idempotencykey, tenantid, data]
       properties:
@@ -58,7 +47,7 @@ components:
           const: '1.0'
         id:
           type: string
-          format: uuid
+          minLength: 1
         source:
           type: string
           format: uri
@@ -73,7 +62,6 @@ components:
           type: string
         sagaid:
           type: string
-          format: uuid
         idempotencykey:
           type: string
         tenantid:
@@ -82,65 +70,64 @@ components:
           type: string
         data:
           type: object
-    ProvisionMID:
+    RetrievePlatformConfigurationCredentials:
       allOf:
-        - $ref: '#/components/schemas/Envelope'
+        - $ref: '#/components/schemas/CloudEvent'
         - type: object
           properties:
             data:
               type: object
-              required: [applicationId, applicationRevision, decisionId]
+              required: [merId, pfcId, credentialType]
               properties:
-                applicationId:
+                merId:
                   type: string
-                  format: uuid
-                applicationRevision:
-                  type: integer
-                decisionId:
+                pfcId:
                   type: string
-                  format: uuid
-                merchantProfileRef:
+                credentialType:
                   type: string
-                  description: Opaque reference to approved merchant details.
-    CancelProvisioning:
+                  enum: [CARD, ACH, OTHER]
+                nativeStatus:
+                  const: ACTIVE
+    PlatformConfigurationCredentialsAvailable:
       allOf:
-        - $ref: '#/components/schemas/Envelope'
+        - $ref: '#/components/schemas/CloudEvent'
         - type: object
           properties:
             data:
               type: object
-              required: [requestId, reasonCode]
+              required: [merId, pfcId, providerType, credentialType, vaultReference, availableAt]
               properties:
-                requestId:
+                merId:
                   type: string
-                  format: uuid
-                reasonCode:
+                pfcId:
                   type: string
-    ProvisioningOutcome:
+                providerType:
+                  type: string
+                credentialType:
+                  type: string
+                  enum: [CARD, ACH, OTHER]
+                vaultReference:
+                  type: string
+                  description: Opaque vault reference only. Never include secret material.
+                availableAt:
+                  type: string
+                  format: date-time
+    PlatformConfigurationRetrievalFailed:
       allOf:
-        - $ref: '#/components/schemas/Envelope'
+        - $ref: '#/components/schemas/CloudEvent'
         - type: object
           properties:
             data:
               type: object
-              required: [requestId, applicationId, outcome, attempt]
+              required: [merId, pfcId, failureCode, failedAt]
               properties:
-                requestId:
+                merId:
                   type: string
-                  format: uuid
-                applicationId:
+                pfcId:
                   type: string
-                  format: uuid
-                outcome:
+                failureCode:
                   type: string
-                  enum: [PROVISIONED, FAILED, EXCEPTION]
-                attempt:
-                  type: integer
-                merchantId:
-                  type: string
-                  format: uuid
-                reasonCode:
-                  type: string
-                completedAt:
+                  pattern: '^[A-Z0-9_]{2,64}$'
+                failedAt:
                   type: string
                   format: date-time

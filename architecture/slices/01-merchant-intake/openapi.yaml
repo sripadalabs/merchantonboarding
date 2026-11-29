@@ -1,17 +1,23 @@
 openapi: 3.1.0
 info:
   title: Merchant Intake API
-  version: 1.0.0
-  summary: Create, update, and submit merchant applications
-tags:
-  - name: Applications
+  version: 2.0.0
+  summary: Create a PARTIAL acquirer Boarding Application and receive BAP/MER IDs
+  description: >
+    The create call synchronously creates the parent BAP and initial child MERs.
+    The acquirer-hosted experience owns completion, edits, location changes,
+    MPA signing, compliance and underwriting review.
 security:
   - OAuth2: [application:write]
 paths:
-  /v1/applications:
+  /v1/boarding-applications:
     post:
-      operationId: createApplication
-      summary: Create a tenant-scoped application draft
+      operationId: createBoardingApplication
+      summary: Create a partial boarding application
+      description: >
+        Requires an idempotency key and unique partner reference. Returns BAP
+        and initial MER identifiers synchronously. The launch URL is a
+        short-lived bearer capability and is never published to Kafka.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -19,167 +25,61 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/CreateApplicationRequest'
+              $ref: '#/components/schemas/CreateBoardingApplicationRequest'
       responses:
         '201':
-          description: Draft created.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Application'
-        '400':
-          $ref: '#/components/responses/Problem'
-        '401':
-          $ref: '#/components/responses/Problem'
-        '403':
-          $ref: '#/components/responses/Problem'
-        '409':
-          $ref: '#/components/responses/Problem'
-    get:
-      operationId: listApplications
-      summary: List applications visible to the authenticated subject
-      parameters:
-        - name: cursor
-          in: query
-          schema:
-            type: string
-            maxLength: 256
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 100
-            default: 25
-      responses:
-        '200':
-          description: Page of authorized applications.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApplicationPage'
-        '401':
-          $ref: '#/components/responses/Problem'
-        '403':
-          $ref: '#/components/responses/Problem'
-  /v1/applications/{applicationId}:
-    parameters:
-      - $ref: '#/components/parameters/ApplicationId'
-    get:
-      operationId: getApplication
-      summary: Read an authorized application with sensitive values redacted by policy
-      responses:
-        '200':
-          description: Application projection.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Application'
-        '401':
-          $ref: '#/components/responses/Problem'
-        '403':
-          $ref: '#/components/responses/Problem'
-        '404':
-          $ref: '#/components/responses/Problem'
-    put:
-      operationId: updateApplicationDraft
-      summary: Update a draft using optimistic revision checking
-      parameters:
-        - name: If-Match
-          in: header
-          required: true
-          schema:
-            type: string
-            description: ETag for the current draft revision.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/UpdateApplicationRequest'
-      responses:
-        '200':
-          description: Draft updated with a new revision.
+          description: Acquirer created the BAP and all initial MER resources.
           headers:
-            ETag:
+            Cache-Control:
               schema:
-                type: string
+                const: no-store
+            Pragma:
+              schema:
+                const: no-cache
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Application'
+                $ref: '#/components/schemas/BoardingApplicationCreated'
         '400':
           $ref: '#/components/responses/Problem'
-        '404':
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
           $ref: '#/components/responses/Problem'
         '409':
-          $ref: '#/components/responses/Problem'
-  /v1/applications/{applicationId}/submission:
-    post:
-      operationId: submitApplication
-      summary: Validate and durably submit the current application revision
-      parameters:
-        - $ref: '#/components/parameters/ApplicationId'
-        - $ref: '#/components/parameters/IdempotencyKey'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [expectedRevision]
-              properties:
-                expectedRevision:
-                  type: integer
-                  minimum: 1
-      responses:
-        '202':
-          description: Accepted revision committed and ApplicationSubmitted event queued.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SubmissionAccepted'
-        '400':
-          $ref: '#/components/responses/Problem'
-        '409':
-          description: Draft changed or was already submitted.
+          description: Partner reference/idempotency conflict or ambiguous create requiring reconciliation.
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
         '422':
-          description: Required application fields or evidence are not complete.
+          description: Request does not meet the configured acquirer profile.
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-  /v1/applications/{applicationId}/evidence:
-    post:
-      operationId: registerEvidenceReference
-      summary: Register an opaque, already-scanned Blob Store evidence reference
+        '502':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+  /v1/boarding-applications/{bapId}:
+    get:
+      operationId: getPartnerBoardingApplication
+      summary: Read the partner-authorized BAP/MER identifiers and native status
       parameters:
-        - $ref: '#/components/parameters/ApplicationId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/EvidenceReferenceRequest'
+        - $ref: '#/components/parameters/BapId'
       responses:
-        '201':
-          description: Evidence reference attached to the draft.
+        '200':
+          description: Minimized BAP and child location projection; no hosted URL or PFC secrets.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/EvidenceReference'
-        '400':
+                $ref: '#/components/schemas/BoardingApplicationSummary'
+        '401':
           $ref: '#/components/responses/Problem'
         '403':
           $ref: '#/components/responses/Problem'
         '404':
-          $ref: '#/components/responses/Problem'
-        '409':
           $ref: '#/components/responses/Problem'
 components:
   securitySchemes:
@@ -189,16 +89,9 @@ components:
         clientCredentials:
           tokenUrl: /oauth2/token
           scopes:
-            application:write: Create and update own tenant applications.
-            application:read: Read authorized applications.
+            application:write: Create an acquirer boarding application for the authorized tenant.
+            application:read: Read authorized BAP/MER identifiers and native statuses.
   parameters:
-    ApplicationId:
-      name: applicationId
-      in: path
-      required: true
-      schema:
-        type: string
-        format: uuid
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -207,144 +100,405 @@ components:
         type: string
         minLength: 16
         maxLength: 128
+    BapId:
+      name: bapId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/ProviderResourceId'
   responses:
     Problem:
-      description: RFC 7807 Problem Details.
+      description: RFC 7807 Problem Details; sensitive request values are never echoed.
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
   schemas:
-    CreateApplicationRequest:
+    ProviderResourceId:
+      type: string
+      minLength: 1
+      maxLength: 128
+      pattern: '^[A-Za-z0-9_-]+$'
+    CreateBoardingApplicationRequest:
       type: object
       additionalProperties: false
-      required: [business]
+      required: [application_type, reference, legal_name, pricing_profile, software_name, persons, merchants]
       properties:
-        business:
-          $ref: '#/components/schemas/BusinessProfile'
-    UpdateApplicationRequest:
-      type: object
-      additionalProperties: false
-      properties:
-        business:
-          $ref: '#/components/schemas/BusinessProfile'
-        owners:
-          type: array
-          items:
-            $ref: '#/components/schemas/OwnerProfile'
-          maxItems: 20
-        settlementProfileRef:
-          type: [string, 'null']
-          description: Opaque token-provider reference; never a raw bank account.
-    BusinessProfile:
-      type: object
-      additionalProperties: false
-      required: [legalName, countryCode, entityType]
-      properties:
-        legalName:
+        application_type:
+          const: PARTIAL
+        reference:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Partner-generated unique reference used for reconciliation.
+        legal_name:
           type: string
           minLength: 1
           maxLength: 200
-        countryCode:
-          type: string
-          pattern: '^[A-Z]{2}$'
-        entityType:
-          type: string
-          enum: [SOLE_PROPRIETOR, PARTNERSHIP, CORPORATION, NON_PROFIT, OTHER]
-        registrationReference:
-          type: string
-          maxLength: 100
-    OwnerProfile:
-      type: object
-      additionalProperties: false
-      required: [ownerReference]
-      properties:
-        ownerReference:
-          type: string
-          format: uuid
-        evidenceReferenceIds:
-          type: array
-          items:
-            type: string
-            format: uuid
-          maxItems: 20
-    Application:
-      type: object
-      additionalProperties: false
-      required: [applicationId, revision, status, createdAt, updatedAt]
-      properties:
-        applicationId:
-          type: string
-          format: uuid
-        revision:
-          type: integer
-          minimum: 1
-        status:
-          type: string
-          enum: [DRAFT, SUBMITTED, CLOSED]
-        business:
-          $ref: '#/components/schemas/BusinessProfile'
-        evidenceReferences:
-          type: array
-          items:
-            $ref: '#/components/schemas/EvidenceReference'
-        createdAt:
-          type: string
-          format: date-time
-        updatedAt:
-          type: string
-          format: date-time
-    ApplicationPage:
-      type: object
-      required: [items]
-      properties:
-        items:
-          type: array
-          items:
-            $ref: '#/components/schemas/Application'
-        nextCursor:
-          type: [string, 'null']
-    EvidenceReferenceRequest:
-      type: object
-      additionalProperties: false
-      required: [objectReference, evidenceType]
-      properties:
-        objectReference:
+        pricing_profile:
           type: string
           minLength: 1
-          maxLength: 256
-        evidenceType:
+          maxLength: 128
+          description: Agreed acquirer profile code; validated against adapter configuration.
+        software_name:
           type: string
-          enum: [BUSINESS_REGISTRATION, OWNERSHIP_PROOF, IDENTITY_PROOF, ADDRESS_PROOF, OTHER_APPROVED]
-    EvidenceReference:
+          minLength: 1
+          maxLength: 128
+          description: Configured partner software name/version.
+        addresses:
+          type: array
+          maxItems: 10
+          items:
+            $ref: '#/components/schemas/Address'
+        persons:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/Person'
+        merchants:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items:
+            $ref: '#/components/schemas/MerchantCreateRequest'
+        notifications:
+          type: object
+          additionalProperties: false
+          properties:
+            status_url:
+              type: string
+              format: uri
+              description: Tenant-registered callback endpoint; allowlisted, never accepted as authorization.
+    Address:
       type: object
       additionalProperties: false
-      required: [evidenceReferenceId, evidenceType, scanStatus]
+      required: [functions, line_1, city, postal_code, country]
       properties:
-        evidenceReferenceId:
+        functions:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+            enum: [LEGAL]
+        line_1:
           type: string
-          format: uuid
-        evidenceType:
+          maxLength: 200
+        line_2:
+          type: [string, 'null']
+          maxLength: 200
+        city:
           type: string
-        scanStatus:
+          maxLength: 100
+        state:
+          type: [string, 'null']
+          maxLength: 100
+        postal_code:
           type: string
-          enum: [PENDING, CLEAN, REJECTED]
-    SubmissionAccepted:
+          maxLength: 32
+        country:
+          type: string
+          pattern: '^[A-Z]{2}$'
+    Person:
       type: object
-      required: [applicationId, revision, status, submittedAt, correlationId]
+      additionalProperties: false
+      required: [functions, first_name, last_name, email]
       properties:
-        applicationId:
+        functions:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+            enum: [PRIMARY_CONTACT, BENEFICIAL_OWNER, DESIGNATED_SIGNER]
+        first_name:
           type: string
-          format: uuid
-        revision:
-          type: integer
+          maxLength: 100
+        last_name:
+          type: string
+          maxLength: 100
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        contact_phone:
+          $ref: '#/components/schemas/Phone'
+        date_of_birth:
+          type: string
+          format: date
+          description: Restricted PII; transmit only if permitted by configured acquirer profile.
+        national_id_reference:
+          type: string
+          maxLength: 128
+          writeOnly: true
+          description: Highly restricted identity reference; never log or publish to Kafka.
+        job_title:
+          type: string
+          maxLength: 100
+        equity_percentage:
+          type: number
+          minimum: 0
+          maximum: 100
+        citizenship_country:
+          type: string
+          pattern: '^[A-Z]{2}$'
+        addresses:
+          type: array
+          maxItems: 10
+          items:
+            $ref: '#/components/schemas/Address'
+    Phone:
+      type: object
+      additionalProperties: false
+      required: [country_code, subscriber_number]
+      properties:
+        country_code:
+          type: string
+          pattern: '^[0-9]{1,4}$'
+        subscriber_number:
+          type: string
+          pattern: '^[0-9]{4,15}$'
+          writeOnly: true
+    MerchantCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [reference, dba]
+      properties:
+        reference:
+          type: string
+          minLength: 1
+          maxLength: 128
+        dba:
+          type: string
+          minLength: 1
+          maxLength: 200
+        industry:
+          type: string
+          maxLength: 64
+          description: Acquirer-configured industry code.
+        payment_before_delivery:
+          type: string
+          enum: [YES, NO]
+        payment_before_delivery_percentage:
+          type: number
+          minimum: 0
+          maximum: 100
+        website:
+          type: string
+          format: uri
+          maxLength: 2048
+        payment_methods:
+          type: array
+          maxItems: 10
+          items:
+            $ref: '#/components/schemas/PaymentMethod'
+        addresses:
+          type: array
+          maxItems: 10
+          items:
+            $ref: '#/components/schemas/LocationAddress'
+        products:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/ProductRequest'
+    PaymentMethod:
+      type: object
+      additionalProperties: false
+      required: [functions]
+      properties:
+        functions:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+            enum: [TRANSACTION_PROCESSING]
+        card:
+          type: object
+          additionalProperties: false
+          properties:
+            payment_processing_statistics:
+              type: object
+              additionalProperties: false
+              properties:
+                customer_present_percentage:
+                  type: number
+                  minimum: 0
+                  maximum: 100
+                moto_percentage:
+                  type: number
+                  minimum: 0
+                  maximum: 100
+                customer_not_present_percentage:
+                  type: number
+                  minimum: 0
+                  maximum: 100
+        bank_transfer:
+          type: object
+          additionalProperties: false
+          description: Optional ACH capability; available only for configured partner/acquirer profiles.
+          properties:
+            pricing_profile:
+              type: string
+              maxLength: 128
+            services:
+              type: array
+              items:
+                type: string
+                maxLength: 64
+            disputes:
+              type: object
+              additionalProperties: false
+              properties:
+                auto_challenge:
+                  type: string
+                  enum: [YES, NO]
+                auto_challenge_max_count:
+                  type: integer
+                  minimum: 0
+                  maximum: 10
+                auto_challenge_timing:
+                  type: string
+                  maxLength: 32
+                auto_challenge_check21_timing:
+                  type: string
+                  maxLength: 32
+            notifications:
+              type: object
+              additionalProperties: false
+              properties:
+                returned_items:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    primary_contact:
+                      type: string
+                      format: email
+                    secondary_contact:
+                      type: string
+                      format: email
+    LocationAddress:
+      type: object
+      additionalProperties: false
+      required: [functions, line_1, city, state, postal_code]
+      properties:
+        functions:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum: [SHIPPING]
+        line_1:
+          type: string
+          maxLength: 200
+        line_2:
+          type: [string, 'null']
+          maxLength: 200
+        city:
+          type: string
+          maxLength: 100
+        state:
+          type: string
+          maxLength: 100
+        postal_code:
+          type: string
+          maxLength: 32
+        country:
+          type: string
+          pattern: '^[A-Z]{2}$'
+    ProductRequest:
+      type: object
+      additionalProperties: false
+      required: [device]
+      properties:
+        device:
+          type: object
+          additionalProperties: false
+          required: [manufacturer_model, payment_description, quantity]
+          properties:
+            manufacturer_model:
+              type: string
+              maxLength: 128
+              description: Configured model code; no device secrets or keys.
+            payment_description:
+              type: string
+              maxLength: 64
+            quantity:
+              type: integer
+              minimum: 1
+              maximum: 1000
+    BoardingApplicationCreated:
+      type: object
+      additionalProperties: false
+      required: [id, application_type, reference, status, merchants, url]
+      properties:
+        id:
+          $ref: '#/components/schemas/ProviderResourceId'
+        application_type:
+          const: PARTIAL
+        reference:
+          type: string
+          maxLength: 128
         status:
-          const: SUBMITTED
-        submittedAt:
+          $ref: '#/components/schemas/NativeStatus'
+        status_description:
+          type: string
+          maxLength: 256
+        time_created:
           type: string
           format: date-time
-        correlationId:
+        time_last_updated:
           type: string
+          format: date-time
+        url:
+          type: string
+          format: uri
+          description: Sensitive bearer capability. Return only in no-store response; never persist or log.
+        merchants:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/CreatedMerchant'
+    CreatedMerchant:
+      type: object
+      additionalProperties: false
+      required: [id, reference, status]
+      properties:
+        id:
+          $ref: '#/components/schemas/ProviderResourceId'
+        reference:
+          type: string
+          maxLength: 128
+        status:
+          $ref: '#/components/schemas/NativeStatus'
+        time_last_updated:
+          type: string
+          format: date-time
+    NativeStatus:
+      type: string
+      minLength: 1
+      maxLength: 64
+      description: Acquirer-native status, retained separately from platform lifecycle.
+    BoardingApplicationSummary:
+      type: object
+      additionalProperties: false
+      required: [id, application_type, status, merchants]
+      properties:
+        id:
+          $ref: '#/components/schemas/ProviderResourceId'
+        application_type:
+          const: PARTIAL
+        reference:
+          type: string
+          maxLength: 128
+        status:
+          $ref: '#/components/schemas/NativeStatus'
+        merchants:
+          type: array
+          items:
+            $ref: '#/components/schemas/CreatedMerchant'
     Problem:
       type: object
       required: [type, title, status]
@@ -364,15 +518,3 @@ components:
           type: string
         correlationId:
           type: string
-        errors:
-          type: array
-          items:
-            type: object
-            required: [code, message]
-            properties:
-              field:
-                type: string
-              code:
-                type: string
-              message:
-                type: string

@@ -1,62 +1,28 @@
 asyncapi: 2.6.0
 info:
-  title: KYB/KYC Compliance Messaging
-  version: 1.0.0
-  description: Verification commands consumed and normalized compliance outcomes published.
+  title: Acquirer BAP Status Projection Messaging
+  version: 2.0.0
+  description: >
+    Consumes verified, sanitized parent BAP status facts. KYB/KYC and review
+    decisions remain internal to the acquirer and are not represented as
+    platform-owned events.
 defaultContentType: application/cloudevents+json
 channels:
-  acquirer.onboarding.compliance.commands.v1:
-    description: Orchestrator intents for verification and remediation.
+  acquirer.onboarding.orchestrator.events.v1:
+    description: Verified parent BAP status observations.
     subscribe:
-      operationId: consumeComplianceCommand
+      operationId: consumeAcquirerApplicationStatus
       message:
-        oneOf:
-          - $ref: '#/components/messages/StartKYBVerification'
-          - $ref: '#/components/messages/StartKYCVerification'
-          - $ref: '#/components/messages/RequestRemediation'
-          - $ref: '#/components/messages/CancelProviderOperation'
-  acquirer.onboarding.compliance.events.v1:
-    description: Normalized verification and evidence lifecycle facts.
-    publish:
-      operationId: publishComplianceEvent
-      message:
-        oneOf:
-          - $ref: '#/components/messages/VerificationOutcome'
-          - $ref: '#/components/messages/RemediationEvidenceReceived'
+        $ref: '#/components/messages/AcquirerApplicationStatusObserved'
 components:
   messages:
-    StartKYBVerification:
-      name: StartKYBVerification
+    AcquirerApplicationStatusObserved:
+      name: AcquirerApplicationStatusObserved
       contentType: application/cloudevents+json
       payload:
-        $ref: '#/components/schemas/StartVerification'
-    StartKYCVerification:
-      name: StartKYCVerification
-      contentType: application/cloudevents+json
-      payload:
-        $ref: '#/components/schemas/StartVerification'
-    RequestRemediation:
-      name: RequestRemediation
-      contentType: application/cloudevents+json
-      payload:
-        $ref: '#/components/schemas/RequestRemediation'
-    CancelProviderOperation:
-      name: CancelProviderOperation
-      contentType: application/cloudevents+json
-      payload:
-        $ref: '#/components/schemas/CancelProviderOperation'
-    VerificationOutcome:
-      name: VerificationOutcome
-      contentType: application/cloudevents+json
-      payload:
-        $ref: '#/components/schemas/VerificationOutcome'
-    RemediationEvidenceReceived:
-      name: RemediationEvidenceReceived
-      contentType: application/cloudevents+json
-      payload:
-        $ref: '#/components/schemas/RemediationEvidenceReceived'
+        $ref: '#/components/schemas/AcquirerApplicationStatusObserved'
   schemas:
-    Envelope:
+    CloudEvent:
       type: object
       required: [specversion, id, source, type, time, datacontenttype, correlationid, sagaid, idempotencykey, tenantid, data]
       properties:
@@ -64,7 +30,7 @@ components:
           const: '1.0'
         id:
           type: string
-          format: uuid
+          minLength: 1
         source:
           type: string
           format: uri
@@ -79,7 +45,6 @@ components:
           type: string
         sagaid:
           type: string
-          format: uuid
         idempotencykey:
           type: string
         tenantid:
@@ -88,111 +53,29 @@ components:
           type: string
         data:
           type: object
-    StartVerification:
+    AcquirerApplicationStatusObserved:
       allOf:
-        - $ref: '#/components/schemas/Envelope'
+        - $ref: '#/components/schemas/CloudEvent'
         - type: object
           properties:
             data:
               type: object
-              required: [applicationId, stage, attempt, deadlineAt, policyVersion]
+              required: [bapId, actionId, nativeStatus, observedAt]
               properties:
-                applicationId:
+                bapId:
                   type: string
-                  format: uuid
-                stage:
+                actionId:
                   type: string
-                  enum: [KYB, KYC]
-                attempt:
-                  type: integer
-                  minimum: 1
-                deadlineAt:
+                actionType:
                   type: string
-                  format: date-time
-                policyVersion:
+                nativeStatus:
                   type: string
-                evidenceReferenceIds:
-                  type: array
-                  items:
-                    type: string
-                    format: uuid
-    RequestRemediation:
-      allOf:
-        - $ref: '#/components/schemas/Envelope'
-        - type: object
-          properties:
-            data:
-              type: object
-              required: [applicationId, evidenceCodes, dueAt]
-              properties:
-                applicationId:
+                nativeStatusDescription:
                   type: string
-                  format: uuid
-                evidenceCodes:
-                  type: array
-                  uniqueItems: true
-                  items:
-                    type: string
-                dueAt:
+                  maxLength: 256
+                  description: Untrusted provider text; render only as escaped plain text.
+                previousNativeStatus:
                   type: string
-                  format: date-time
-    CancelProviderOperation:
-      allOf:
-        - $ref: '#/components/schemas/Envelope'
-        - type: object
-          properties:
-            data:
-              type: object
-              required: [applicationId, providerCorrelation]
-              properties:
-                applicationId:
-                  type: string
-                  format: uuid
-                providerCorrelation:
-                  type: string
-    VerificationOutcome:
-      allOf:
-        - $ref: '#/components/schemas/Envelope'
-        - type: object
-          properties:
-            data:
-              type: object
-              required: [applicationId, stage, attempt, outcome, policyVersion]
-              properties:
-                applicationId:
-                  type: string
-                  format: uuid
-                stage:
-                  type: string
-                  enum: [KYB, KYC]
-                attempt:
-                  type: integer
-                outcome:
-                  type: string
-                  enum: [PASSED, FAILED, REMEDIATION_REQUIRED, MANUAL_REVIEW]
-                policyVersion:
-                  type: string
-                reasonCodes:
-                  type: array
-                  items:
-                    type: string
-    RemediationEvidenceReceived:
-      allOf:
-        - $ref: '#/components/schemas/Envelope'
-        - type: object
-          properties:
-            data:
-              type: object
-              required: [applicationId, evidenceReferenceIds, receivedAt]
-              properties:
-                applicationId:
-                  type: string
-                  format: uuid
-                evidenceReferenceIds:
-                  type: array
-                  items:
-                    type: string
-                    format: uuid
-                receivedAt:
+                observedAt:
                   type: string
                   format: date-time

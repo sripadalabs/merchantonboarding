@@ -1,225 +1,116 @@
 asyncapi: 2.6.0
 info:
-  title: Onboarding Orchestrator Messaging
-  version: 1.0.0
+  title: Acquirer Boarding Orchestrator Messaging
+  version: 2.0.0
   description: >
-    Versioned CloudEvents commands emitted by the orchestrator and domain events
-    consumed to advance persisted onboarding journeys. Delivery is at least once.
+    Sanitized parent BAP, child MER and PFC metadata events. Provider callbacks
+    are verified over HTTPS before normalization. Payment credential values and
+    hosted launch URLs are prohibited from all Kafka messages.
 defaultContentType: application/cloudevents+json
 channels:
-  acquirer.onboarding.intake.commands.v1:
-    description: Merchant application and remediation actions.
-    publish:
-      operationId: publishIntakeCommand
-      message:
-        oneOf:
-          - $ref: '#/components/messages/RequestApplicationAmendment'
-          - $ref: '#/components/messages/RequestRemediation'
-  acquirer.onboarding.compliance.commands.v1:
-    description: KYB/KYC verification actions.
-    publish:
-      operationId: publishComplianceCommand
-      message:
-        oneOf:
-          - $ref: '#/components/messages/StartVerificationCommand'
-          - $ref: '#/components/messages/RequestRemediation'
-  acquirer.onboarding.underwriting.commands.v1:
-    description: Risk assessment and review routing actions.
-    publish:
-      operationId: publishUnderwritingCommand
-      message:
-        oneOf:
-          - $ref: '#/components/messages/AssessApplicationCommand'
-          - $ref: '#/components/messages/CreateManualReviewTask'
-  acquirer.onboarding.provisioning.commands.v1:
-    description: Acquirer merchant identifier provisioning actions.
-    publish:
-      operationId: publishProvisioningCommand
-      message:
-        $ref: '#/components/messages/ProvisionMIDCommand'
-  acquirer.onboarding.settlement.commands.v1:
-    description: Settlement bank validation and terminal setup actions.
-    publish:
-      operationId: publishSettlementCommand
-      message:
-        oneOf:
-          - $ref: '#/components/messages/ValidateSettlementBankCommand'
-          - $ref: '#/components/messages/RequestTerminalCommand'
-  acquirer.onboarding.notification.commands.v1:
-    description: Notification delivery requests resolved by the notification service.
-    publish:
-      operationId: publishNotificationCommand
-      message:
-        $ref: '#/components/messages/SendNotificationCommand'
-  acquirer.onboarding.orchestrator.events.v1:
-    description: Committed journey lifecycle facts.
-    publish:
-      operationId: publishJourneyEvent
-      message:
-        oneOf:
-          - $ref: '#/components/messages/JourneyStarted'
-          - $ref: '#/components/messages/JourneyStateChanged'
-          - $ref: '#/components/messages/OnboardingActivated'
-          - $ref: '#/components/messages/OnboardingRejected'
   acquirer.onboarding.intake.events.v1:
-    description: Intake-owned application facts.
+    description: Synchronously created BAP and initial MER identifiers.
     subscribe:
-      operationId: consumeIntakeEvents
+      operationId: consumeBoardingApplicationCreated
       message:
-        $ref: '#/components/messages/ApplicationSubmitted'
-  acquirer.onboarding.compliance.events.v1:
-    description: Verification and remediation outcomes.
-    subscribe:
-      operationId: consumeComplianceEvents
-      message:
-        oneOf:
-          - $ref: '#/components/messages/VerificationOutcome'
-          - $ref: '#/components/messages/RemediationEvidenceReceived'
-  acquirer.onboarding.underwriting.events.v1:
-    description: Risk decision outcomes.
-    subscribe:
-      operationId: consumeUnderwritingEvents
-      message:
-        $ref: '#/components/messages/UnderwritingOutcome'
+        $ref: '#/components/messages/BoardingApplicationCreated'
   acquirer.onboarding.provisioning.events.v1:
-    description: Acquirer provisioning outcomes.
+    description: PFC retrieval outcomes; vault reference only.
     subscribe:
-      operationId: consumeProvisioningEvents
-      message:
-        $ref: '#/components/messages/ProvisioningOutcome'
-  acquirer.onboarding.settlement.events.v1:
-    description: Bank validation and terminal request outcomes.
-    subscribe:
-      operationId: consumeSettlementEvents
+      operationId: consumePfcCredentialsAvailable
       message:
         oneOf:
-          - $ref: '#/components/messages/BankValidationOutcome'
-          - $ref: '#/components/messages/TerminalRequestOutcome'
+          - $ref: '#/components/messages/PlatformConfigurationCredentialsAvailable'
+          - $ref: '#/components/messages/PlatformConfigurationRetrievalFailed'
+  acquirer.onboarding.provisioning.commands.v1:
+    description: Credential retrieval requests containing MER/PFC identifiers only.
+    publish:
+      operationId: publishPfcRetrievalRequest
+      message:
+        $ref: '#/components/messages/RetrievePlatformConfigurationCredentials'
+  acquirer.onboarding.orchestrator.events.v1:
+    description: Verified and committed BAP/MER lifecycle projections.
+    publish:
+      operationId: publishBoardingLifecycleEvent
+      message:
+        oneOf:
+          - $ref: '#/components/messages/AcquirerApplicationStatusObserved'
+          - $ref: '#/components/messages/MerchantLocationAdded'
+          - $ref: '#/components/messages/MerchantLocationRemoved'
+          - $ref: '#/components/messages/MerchantLocationStatusObserved'
+          - $ref: '#/components/messages/BoardingJourneyStateChanged'
+          - $ref: '#/components/messages/MerchantLocationLifecycleChanged'
 components:
   messages:
-    ApplicationSubmitted:
-      name: ApplicationSubmitted
+    BoardingApplicationCreated:
+      name: BoardingApplicationCreated
       contentType: application/cloudevents+json
       payload:
-        $ref: '#/components/schemas/ApplicationSubmitted'
-    StartVerificationCommand:
-      name: StartVerificationCommand
+        $ref: '#/components/schemas/BoardingApplicationCreated'
+    AcquirerApplicationStatusObserved:
+      name: AcquirerApplicationStatusObserved
       contentType: application/cloudevents+json
       payload:
-        $ref: '#/components/schemas/StartVerificationCommand'
-    RequestApplicationAmendment:
-      name: RequestApplicationAmendment
+        $ref: '#/components/schemas/AcquirerApplicationStatusObserved'
+    MerchantLocationAdded:
+      name: MerchantLocationAdded
       contentType: application/cloudevents+json
       payload:
-        $ref: '#/components/schemas/RequestApplicationAmendment'
-    RequestRemediation:
-      name: RequestRemediation
+        $ref: '#/components/schemas/MerchantLocationChanged'
+    MerchantLocationRemoved:
+      name: MerchantLocationRemoved
       contentType: application/cloudevents+json
       payload:
-        $ref: '#/components/schemas/RequestRemediation'
-    AssessApplicationCommand:
-      name: AssessApplication
+        $ref: '#/components/schemas/MerchantLocationChanged'
+    MerchantLocationStatusObserved:
+      name: MerchantLocationStatusObserved
       contentType: application/cloudevents+json
       payload:
-        $ref: '#/components/schemas/AssessApplicationCommand'
-    CreateManualReviewTask:
-      name: CreateManualReviewTask
+        $ref: '#/components/schemas/MerchantLocationStatusObserved'
+    BoardingJourneyStateChanged:
+      name: BoardingJourneyStateChanged
       contentType: application/cloudevents+json
       payload:
-        $ref: '#/components/schemas/CreateManualReviewTask'
-    ProvisionMIDCommand:
-      name: ProvisionMIDCommand
+        $ref: '#/components/schemas/BoardingJourneyStateChanged'
+    MerchantLocationLifecycleChanged:
+      name: MerchantLocationLifecycleChanged
       contentType: application/cloudevents+json
       payload:
-        $ref: '#/components/schemas/ProvisionMIDCommand'
-    ValidateSettlementBankCommand:
-      name: ValidateSettlementBankCommand
+        $ref: '#/components/schemas/MerchantLocationLifecycleChanged'
+    RetrievePlatformConfigurationCredentials:
+      name: RetrievePlatformConfigurationCredentials
       contentType: application/cloudevents+json
       payload:
-        $ref: '#/components/schemas/ValidateSettlementBankCommand'
-    RequestTerminalCommand:
-      name: RequestTerminalCommand
+        $ref: '#/components/schemas/PlatformConfigurationRetrievalRequested'
+    PlatformConfigurationCredentialsAvailable:
+      name: PlatformConfigurationCredentialsAvailable
       contentType: application/cloudevents+json
       payload:
-        $ref: '#/components/schemas/RequestTerminalCommand'
-    SendNotificationCommand:
-      name: SendNotificationCommand
+        $ref: '#/components/schemas/PlatformConfigurationCredentialsAvailable'
+    PlatformConfigurationRetrievalFailed:
+      name: PlatformConfigurationRetrievalFailed
       contentType: application/cloudevents+json
       payload:
-        $ref: '#/components/schemas/SendNotificationCommand'
-    VerificationOutcome:
-      name: VerificationOutcome
-      contentType: application/cloudevents+json
-      payload:
-        $ref: '#/components/schemas/VerificationOutcome'
-    RemediationEvidenceReceived:
-      name: RemediationEvidenceReceived
-      contentType: application/cloudevents+json
-      payload:
-        $ref: '#/components/schemas/RemediationEvidenceReceived'
-    UnderwritingOutcome:
-      name: UnderwritingOutcome
-      contentType: application/cloudevents+json
-      payload:
-        $ref: '#/components/schemas/UnderwritingOutcome'
-    ProvisioningOutcome:
-      name: ProvisioningOutcome
-      contentType: application/cloudevents+json
-      payload:
-        $ref: '#/components/schemas/ProvisioningOutcome'
-    BankValidationOutcome:
-      name: BankValidationOutcome
-      contentType: application/cloudevents+json
-      payload:
-        $ref: '#/components/schemas/BankValidationOutcome'
-    TerminalRequestOutcome:
-      name: TerminalRequestOutcome
-      contentType: application/cloudevents+json
-      payload:
-        $ref: '#/components/schemas/TerminalRequestOutcome'
-    JourneyStarted:
-      name: JourneyStarted
-      contentType: application/cloudevents+json
-      payload:
-        $ref: '#/components/schemas/JourneyLifecycleEvent'
-    JourneyStateChanged:
-      name: JourneyStateChanged
-      contentType: application/cloudevents+json
-      payload:
-        $ref: '#/components/schemas/JourneyLifecycleEvent'
-    OnboardingActivated:
-      name: OnboardingActivated
-      contentType: application/cloudevents+json
-      payload:
-        $ref: '#/components/schemas/JourneyLifecycleEvent'
-    OnboardingRejected:
-      name: OnboardingRejected
-      contentType: application/cloudevents+json
-      payload:
-        $ref: '#/components/schemas/JourneyLifecycleEvent'
+        $ref: '#/components/schemas/PlatformConfigurationRetrievalFailed'
   schemas:
     CloudEvent:
       type: object
       required: [specversion, id, source, type, time, datacontenttype, correlationid, sagaid, idempotencykey, tenantid, data]
       properties:
         specversion:
-          type: string
           const: '1.0'
         id:
           type: string
-          format: uuid
+          minLength: 1
         source:
           type: string
           format: uri
         type:
           type: string
-        subject:
-          type: string
         time:
           type: string
           format: date-time
         datacontenttype:
-          type: string
           const: application/json
         dataschema:
           type: string
@@ -228,352 +119,226 @@ components:
           type: string
         sagaid:
           type: string
-          format: uuid
         idempotencykey:
           type: string
-          minLength: 1
         tenantid:
           type: string
         causationid:
           type: string
         data:
           type: object
-    ApplicationSubmitted:
-      allOf:
-        - $ref: '#/components/schemas/CloudEvent'
-        - type: object
-          properties:
-            type:
-              const: com.acquirer.onboarding.intake.application-submitted.v1
-            data:
-              type: object
-              required: [applicationId, applicationRevision]
-              properties:
-                applicationId:
-                  type: string
-                  format: uuid
-                applicationRevision:
-                  type: integer
-                  minimum: 1
-                submittedAt:
-                  type: string
-                  format: date-time
-    StartVerificationCommand:
+    BoardingApplicationCreated:
       allOf:
         - $ref: '#/components/schemas/CloudEvent'
         - type: object
           properties:
             data:
               type: object
-              required: [applicationId, stage, attempt, deadlineAt, policyVersion]
+              required: [bapId, applicationType, partnerReference, merchants]
               properties:
-                applicationId:
+                bapId:
                   type: string
-                  format: uuid
-                stage:
+                applicationType:
+                  const: PARTIAL
+                partnerReference:
                   type: string
-                  enum: [KYB, KYC]
-                attempt:
-                  type: integer
-                  minimum: 1
-                deadlineAt:
+                nativeStatus:
                   type: string
-                  format: date-time
-                policyVersion:
-                  type: string
-    RequestApplicationAmendment:
-      allOf:
-        - $ref: '#/components/schemas/CloudEvent'
-        - type: object
-          properties:
-            data:
-              type: object
-              required: [applicationId, reasonCode]
-              properties:
-                applicationId:
-                  type: string
-                  format: uuid
-                reasonCode:
-                  type: string
-    RequestRemediation:
-      allOf:
-        - $ref: '#/components/schemas/CloudEvent'
-        - type: object
-          properties:
-            data:
-              type: object
-              required: [applicationId, evidenceCodes, dueAt]
-              properties:
-                applicationId:
-                  type: string
-                  format: uuid
-                evidenceCodes:
+                merchants:
                   type: array
-                  uniqueItems: true
+                  minItems: 1
                   items:
-                    type: string
-                dueAt:
+                    $ref: '#/components/schemas/MerchantReference'
+    MerchantReference:
+      type: object
+      required: [merId, partnerReference]
+      properties:
+        merId:
+          type: string
+        partnerReference:
+          type: string
+        nativeStatus:
+          type: string
+    AcquirerApplicationStatusObserved:
+      allOf:
+        - $ref: '#/components/schemas/CloudEvent'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [bapId, actionId, nativeStatus, observedAt]
+              properties:
+                bapId:
+                  type: string
+                actionId:
+                  type: string
+                actionType:
+                  type: string
+                nativeStatus:
+                  type: string
+                nativeStatusDescription:
+                  type: string
+                  maxLength: 256
+                previousNativeStatus:
+                  type: string
+                observedAt:
                   type: string
                   format: date-time
-    AssessApplicationCommand:
+    MerchantLocationChanged:
       allOf:
         - $ref: '#/components/schemas/CloudEvent'
         - type: object
           properties:
             data:
               type: object
-              required: [applicationId, applicationRevision, policyVersion]
+              required: [bapId, merId, actionId, actionType]
               properties:
-                applicationId:
+                bapId:
                   type: string
-                  format: uuid
-                applicationRevision:
-                  type: integer
-                  minimum: 1
-                policyVersion:
+                merId:
                   type: string
-    CreateManualReviewTask:
+                partnerReference:
+                  type: string
+                actionId:
+                  type: string
+                actionType:
+                  type: string
+                  enum: [BOARDING_APPLICATION_MERCHANT_ADDED, BOARDING_APPLICATION_MERCHANT_REMOVED]
+    MerchantLocationStatusObserved:
       allOf:
         - $ref: '#/components/schemas/CloudEvent'
         - type: object
           properties:
             data:
               type: object
-              required: [applicationId, stage, reasonCode]
+              required: [bapId, merId, actionId, nativeStatus, observedAt, platformConfigurations]
               properties:
-                applicationId:
+                bapId:
                   type: string
-                  format: uuid
-                stage:
+                merId:
                   type: string
-                  const: UNDERWRITING
-                reasonCode:
+                actionId:
                   type: string
-    ProvisionMIDCommand:
-      allOf:
-        - $ref: '#/components/schemas/CloudEvent'
-        - type: object
-          properties:
-            data:
-              type: object
-              required: [applicationId, applicationRevision, decisionId]
-              properties:
-                applicationId:
+                nativeStatus:
                   type: string
-                  format: uuid
-                applicationRevision:
-                  type: integer
-                  minimum: 1
-                decisionId:
+                observedAt:
                   type: string
-                  format: uuid
-    ValidateSettlementBankCommand:
-      allOf:
-        - $ref: '#/components/schemas/CloudEvent'
-        - type: object
-          properties:
-            data:
-              type: object
-              required: [applicationId, settlementProfileId]
-              properties:
-                applicationId:
-                  type: string
-                  format: uuid
-                settlementProfileId:
-                  type: string
-                  format: uuid
-    RequestTerminalCommand:
-      allOf:
-        - $ref: '#/components/schemas/CloudEvent'
-        - type: object
-          properties:
-            data:
-              type: object
-              required: [applicationId, merchantId, profileCode, quantity]
-              properties:
-                applicationId:
-                  type: string
-                  format: uuid
-                merchantId:
-                  type: string
-                  format: uuid
-                profileCode:
-                  type: string
-                  pattern: '^[A-Z0-9_-]{1,40}$'
-                quantity:
-                  type: integer
-                  minimum: 1
-                  maximum: 1000
-    SendNotificationCommand:
-      allOf:
-        - $ref: '#/components/schemas/CloudEvent'
-        - type: object
-          properties:
-            data:
-              type: object
-              required: [templateId, recipientRef, notificationKey]
-              properties:
-                templateId:
-                  type: string
-                  pattern: '^[a-z0-9.-]{1,100}$'
-                recipientRef:
-                  type: string
-                  description: Opaque recipient reference resolved by notification service.
-                notificationKey:
-                  type: string
-                locale:
-                  type: string
-                  default: en
-    VerificationOutcome:
-      allOf:
-        - $ref: '#/components/schemas/CloudEvent'
-        - type: object
-          properties:
-            data:
-              type: object
-              required: [applicationId, stage, outcome, attempt]
-              properties:
-                applicationId:
-                  type: string
-                  format: uuid
-                stage:
-                  type: string
-                  enum: [KYB, KYC]
-                outcome:
-                  type: string
-                  enum: [PASSED, FAILED, REMEDIATION_REQUIRED, MANUAL_REVIEW]
-                attempt:
-                  type: integer
-                reasonCode:
-                  type: string
-    RemediationEvidenceReceived:
-      allOf:
-        - $ref: '#/components/schemas/CloudEvent'
-        - type: object
-          properties:
-            data:
-              type: object
-              required: [applicationId, evidenceReferenceIds, receivedAt]
-              properties:
-                applicationId:
-                  type: string
-                  format: uuid
-                evidenceReferenceIds:
+                  format: date-time
+                platformConfigurations:
                   type: array
                   items:
-                    type: string
-                    format: uuid
-                receivedAt:
-                  type: string
-                  format: date-time
-    UnderwritingOutcome:
+                    $ref: '#/components/schemas/PlatformConfigurationMetadata'
+    PlatformConfigurationMetadata:
+      type: object
+      required: [pfcId, providerType]
+      properties:
+        pfcId:
+          type: string
+        providerType:
+          type: string
+        credentialType:
+          type: string
+          enum: [CARD, ACH, OTHER]
+        nativeStatus:
+          type: string
+    BoardingJourneyStateChanged:
       allOf:
         - $ref: '#/components/schemas/CloudEvent'
         - type: object
           properties:
             data:
               type: object
-              required: [applicationId, applicationRevision, decision, decisionId, policyVersion]
+              required: [bapId, internalState, nativeBapStatus, stateVersion]
               properties:
-                applicationId:
+                bapId:
                   type: string
-                  format: uuid
-                applicationRevision:
-                  type: integer
-                decision:
+                internalState:
                   type: string
-                  enum: [APPROVED, DECLINED, MANUAL_REVIEW]
-                decisionId:
-                  type: string
-                  format: uuid
-                policyVersion:
-                  type: string
-                reasonCode:
-                  type: string
-    ProvisioningOutcome:
-      allOf:
-        - $ref: '#/components/schemas/CloudEvent'
-        - type: object
-          properties:
-            data:
-              type: object
-              required: [requestId, applicationId, outcome, attempt]
-              properties:
-                requestId:
-                  type: string
-                  format: uuid
-                applicationId:
-                  type: string
-                  format: uuid
-                outcome:
-                  type: string
-                  enum: [PROVISIONED, FAILED, EXCEPTION]
-                attempt:
-                  type: integer
-                  minimum: 1
-                merchantId:
-                  type: string
-                  format: uuid
-                reasonCode:
-                  type: string
-    BankValidationOutcome:
-      allOf:
-        - $ref: '#/components/schemas/CloudEvent'
-        - type: object
-          properties:
-            data:
-              type: object
-              required: [applicationId, settlementProfileId, outcome]
-              properties:
-                applicationId:
-                  type: string
-                  format: uuid
-                settlementProfileId:
-                  type: string
-                  format: uuid
-                outcome:
-                  type: string
-                  enum: [VALIDATED, FAILED]
-                reasonCode:
-                  type: string
-    TerminalRequestOutcome:
-      allOf:
-        - $ref: '#/components/schemas/CloudEvent'
-        - type: object
-          properties:
-            data:
-              type: object
-              required: [applicationId, requestId, outcome]
-              properties:
-                applicationId:
-                  type: string
-                  format: uuid
-                requestId:
-                  type: string
-                  format: uuid
-                outcome:
-                  type: string
-                  enum: [ACCEPTED, FAILED]
-                reasonCode:
-                  type: string
-    JourneyLifecycleEvent:
-      allOf:
-        - $ref: '#/components/schemas/CloudEvent'
-        - type: object
-          properties:
-            data:
-              type: object
-              required: [journeyId, applicationId, state, stateVersion]
-              properties:
-                journeyId:
-                  type: string
-                  format: uuid
-                applicationId:
-                  type: string
-                  format: uuid
-                state:
+                  enum: [ACQUIRER_IN_PROGRESS, BAP_PARTIALLY_APPROVED, BAP_APPROVED, UNMAPPED]
+                nativeBapStatus:
                   type: string
                 stateVersion:
                   type: integer
-                reasonCode:
+                  minimum: 0
+    MerchantLocationLifecycleChanged:
+      allOf:
+        - $ref: '#/components/schemas/CloudEvent'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [bapId, merId, nativeMerStatus, internalLifecycle, stateVersion]
+              properties:
+                bapId:
                   type: string
+                merId:
+                  type: string
+                nativeMerStatus:
+                  type: string
+                internalLifecycle:
+                  type: string
+                  enum: [MER_CREATED, MER_IN_PROGRESS, MER_INACTIVE, MER_ACTIVE, CREDENTIALS_PENDING, CREDENTIALS_AVAILABLE]
+                stateVersion:
+                  type: integer
+                  minimum: 0
+    PlatformConfigurationRetrievalRequested:
+      allOf:
+        - $ref: '#/components/schemas/CloudEvent'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [merId, pfcId, idempotencyKey]
+              properties:
+                merId:
+                  type: string
+                pfcId:
+                  type: string
+                idempotencyKey:
+                  type: string
+                credentialType:
+                  type: string
+                  enum: [CARD, ACH, OTHER]
+    PlatformConfigurationCredentialsAvailable:
+      allOf:
+        - $ref: '#/components/schemas/CloudEvent'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [merId, pfcId, credentialType, vaultReference, availableAt]
+              properties:
+                merId:
+                  type: string
+                pfcId:
+                  type: string
+                credentialType:
+                  type: string
+                  enum: [CARD, ACH, OTHER]
+                providerType:
+                  type: string
+                vaultReference:
+                  type: string
+                  description: Opaque secret-vault reference only; never the secret value.
+                availableAt:
+                  type: string
+                  format: date-time
+    PlatformConfigurationRetrievalFailed:
+      allOf:
+        - $ref: '#/components/schemas/CloudEvent'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [merId, pfcId, failureCode, failedAt]
+              properties:
+                merId:
+                  type: string
+                pfcId:
+                  type: string
+                failureCode:
+                  type: string
+                  pattern: '^[A-Z0-9_]{2,64}$'
+                failedAt:
+                  type: string
+                  format: date-time

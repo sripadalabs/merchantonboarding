@@ -6,76 +6,74 @@
 C4Component
     title Merchant Intake - Components
     Container_Boundary(intake, "Merchant Intake Service") {
-        Component(controller, "Application API", "Spring MVC", "Creates drafts, validates submissions, returns application status")
-        Component(usecase, "Intake Use Cases", "Application layer", "Coordinates aggregate operations and submission")
-        Component(aggregate, "Merchant Application", "DDD aggregate", "Owns application answers, revision, status, and evidence references")
-        Component(validation, "Submission Policy", "Domain service", "Applies required-field and eligibility rules")
-        Component(outbox, "Outbox Adapter", "Kafka adapter", "Publishes committed application facts")
-        Component(evidence, "Evidence Adapter", "Blob-store port", "Issues scoped upload references and verifies evidence metadata")
+        Component(api, "Partner Intake API", "Spring MVC / OpenAPI 3.1", "Validates and accepts minimum/recommended partner-known data")
+        Component(usecase, "Create Boarding Application Use Case", "Application layer", "Reserves idempotency, calls acquirer adapter, persists returned IDs")
+        Component(aggregate, "Partner Boarding Request", "DDD aggregate", "Owns partner reference, parent data and location request set")
+        Component(mapper, "Acquirer Boarding Adapter", "Hexagonal adapter", "Maps sanitized internal fields to configured PARTIAL create contract")
+        Component(outbox, "Outbox Publisher", "Kafka adapter", "Publishes IDs and status metadata only")
     }
-    ContainerDb(db, "Intake PostgreSQL", "PostgreSQL", "Drafts, revisions, submission records, outbox, inbox")
-    ContainerQueue(kafka, "Kafka Event Broker", "Apache Kafka", "Commands and domain events")
-    System_Ext(blob, "Document Blob Store", "Encrypted evidence objects")
-    Rel(controller, usecase, "Dispatches validated request")
-    Rel(usecase, aggregate, "Executes domain behavior")
-    Rel(aggregate, validation, "Checks submission policy")
-    Rel(usecase, db, "Persists aggregate and outbox atomically")
-    Rel(outbox, kafka, "Publishes ApplicationSubmitted")
-    Rel(usecase, evidence, "Validates opaque evidence references")
-    Rel(evidence, blob, "Scoped metadata access")
-    Rel(kafka, usecase, "Delivers intake commands")
+    ContainerDb(db, "Intake PostgreSQL", "PostgreSQL", "Application data, encrypted PII, BAP/MER mapping, inbox/outbox")
+    ContainerQueue(kafka, "Kafka Event Broker", "Apache Kafka", "Sanitized application-created facts")
+    System_Ext(acquirer, "Acquirer Boarding API", "Synchronous BAP/MER creation and hosted launch URL")
+    Rel(api, usecase, "Validates authenticated partner request")
+    Rel(usecase, aggregate, "Creates idempotent application request")
+    Rel(usecase, mapper, "Submits PARTIAL application")
+    Rel(mapper, acquirer, "Authenticated HTTPS")
+    Rel(aggregate, db, "Persists request and provider IDs")
+    Rel(usecase, db, "Commits response and outbox atomically")
+    Rel(outbox, kafka, "Publishes BAP/MER references only")
 ```
 
 ## 2. Tech Stack & Runtime Isolation
 
-Java 21+, Spring Boot 3.x, Spring MVC/Security, PostgreSQL, Flyway, Kafka, OpenAPI 3.1, AsyncAPI 2.6, OpenTelemetry, React 18+ Merchant Intake MFE, and platform Module Federation conventions. Intake is an independently deployable service with a dedicated database, workload identity, migration stream, Kafka ACLs, encryption keys, and deployment pipeline. The frontend calls the BFF/API; it does not connect to the database or Kafka.
-
-The service owns application capture and acceptance, not compliance decisions, underwriting, MIDs, or settlement configuration. Documents remain in the approved Blob Store; intake owns authorization and references, never document bytes in PostgreSQL or events.
+Java 21+, Spring Boot 3.x, Spring Security, PostgreSQL/Flyway, Kafka, OpenAPI 3.1, AsyncAPI 2.6, OpenTelemetry, and React 18+ Merchant Intake MFE. Intake owns partner-captured application data and the synchronous create interaction. Acquirer endpoints, authentication, API versions, request/response field mapping, allowed pricing/software profiles, and timeout/reconciliation behavior live in the `AcquirerBoardingAdapter` configuration, never the domain model. The adapter returns the exact BAP ID and initial MER IDs before the API acknowledges success.
 
 ## 3. Domain Model & Spring State Machine Persistence Schema
 
-**Business responsibility:** collect, validate, version, and submit merchant onboarding applications; preserve who changed what and when; issue an immutable accepted application revision to the orchestrator.
+**Business responsibility:** collect partner-known minimum/recommended parent and location fields; create a `PARTIAL` acquirer BAP with stable partner references; persist synchronously returned BAP/MER mappings; provide the hosted launch handoff.
 
-**Owned aggregates:** `MerchantApplication` (tenant, application ID, draft/submitted status, current revision, answers classified as PII, evidence references, submitted timestamp); `ApplicationRevision` (immutable snapshot/reference and validation result); `EvidenceReference` (opaque object ID, evidence type, malware-scan status, retention classification). Submission is atomic and idempotent. Amendments create revisions; they never overwrite an accepted snapshot. The orchestrator owns journey state.
+**Owned aggregates:** `PartnerBoardingApplication` (tenant, partner reference/idempotency key, BAP ID, native status, company legal name, agreed pricing/software profile, primary-contact reference and status); `MerchantLocationRequest` (partner MER reference, DBA, optional industry/site/payment preference/product request); `AcquirerResourceLink` (BAP ID/reference and child MER IDs/references). PII such as contacts, owners, legal and shipping addresses is encrypted at rest and excluded from event payloads. Hosted merchant edits become acquirer-owned; a stale partner snapshot must not overwrite those edits.
 
-**Published domain events:** `ApplicationSubmitted`, `ApplicationAmended`. **Consumed orchestrator commands:** `RequestApplicationAmendment`, `RequestRemediation`. Commands are deduplicated by event ID/idempotency key and tenant-checked; evidence-request commands contain evidence codes and deadline, never document content.
+**Synchronous create contract:** require `applicationType=PARTIAL`, unique partner reference, agreed pricing profile/software name, primary contact, and at least one location with DBA and partner reference. Optional fields include legal address, ownership details, location industry/website/payment-before-delivery selection, supported ACH preferences, and product/equipment request. The adapter maps only configured fields and values, sends one authenticated HTTPS request, and returns BAP ID, each initial MER ID, native statuses, timestamps, and a hosted experience launch URL. Persist the IDs/mapping before success. On timeout after possible acceptance, reconcile by partner reference before retry to prevent duplicate BAP creation.
 
-**PCI-DSS scope classification:** out of the cardholder-data environment; onboarding answers may contain PII and business contact data, but the schema and UI explicitly reject card data. No PAN, SAD, CVV/CVC, PIN, track data, or terminal credentials are collected. Evidence references point to encrypted Blob Store objects with separate access controls.
+The launch URL is a short-lived bearer capability. Return it only to the authorized merchant launch flow with `Cache-Control: no-store`; never persist it in normal application tables, log/trace it, place it in Kafka, or send it as a referrer. The acquirer-hosted page displays and allows editing of the supplied values. It owns the remainder of required data collection, location modifications, and final application submission/MPA signing.
 
-The service is CRUD/validation oriented and does not persist a Spring State Machine. PostgreSQL transactions use optimistic versioning on application aggregates; Flyway is authoritative and Hibernate uses `ddl-auto: validate`. PII retention/deletion follows approved retention policy and legal holds.
+**Published event:** `BoardingApplicationCreated` includes opaque BAP ID/reference, initial MER IDs/references, and bounded native status only. **Consumed commands:** none for BAP create; this is a synchronous authenticated API operation. The create response's action/result code is recorded in redacted form for troubleshooting.
+
+**PCI-DSS scope classification:** partner intake handles PII and restricted business data but MUST reject PAN, SAD, CVV/CVC, PIN, track data, payment credentials, and terminal secrets. PFC credentials are not accepted here. No Spring State Machine is persisted in this slice. PostgreSQL uses optimistic versioning, encrypted sensitive columns, and Flyway migrations.
 
 ## 4. OpenAPI 3.1 & AsyncAPI 2.6 Contracts
 
-The REST contract supports draft creation/read/update, submission, and evidence-reference registration. Submission returns `202 Accepted` only after the accepted revision and outbox event commit; retries with the same idempotency key return the same result. Responses expose field validation errors without echoing sensitive values. `asyncapi.yaml` documents orchestrator commands consumed and immutable intake events published. Application answers are not placed on Kafka; the event carries application ID, revision, tenant scope, and submission time.
+`openapi.yaml` defines `POST /v1/boarding-applications` with the PARTIAL request and a synchronous `201` response containing BAP ID, initial MER IDs, native statuses, and hosted launch URL. `GET` returns the partner-authorized minimized application projection; it never replays an expired launch URL. Validation errors are RFC 7807 and redact field values. `asyncapi.yaml` publishes only an ID/status projection after commit. No PII or launch URL crosses Kafka.
 
 ## 5. Error Handling, Outbox Retry, & DLQ Strategy
 
-Return RFC 7807 errors for invalid fields, unsupported jurisdictions, stale revision (`409`), duplicate submission conflict, and authorization failures. Never include submitted values in problem details. Use row version checks and idempotency constraints. Persist `ApplicationSubmitted` in the same transaction as the immutable revision. Outbox publication is at least once; consumers deduplicate. Retry transient errors with bounded backoff; DLQ malformed commands/events and surface them to an operator queue with a stable failure code. Evidence malware-scan failure blocks submission and is not converted into a successful status.
+Validate agreed product/pricing/software codes, required legal/contact/location fields, distinct partner references, and supported jurisdiction/profile combinations before contacting the acquirer. Same idempotency key/reference with same request returns the original BAP/MER response; conflicting payload returns `409`. If provider outcome is ambiguous, mark the request `RECONCILIATION_REQUIRED` and query by partner reference before retry. Do not retry create blindly. Persist the response/IDs and `BoardingApplicationCreated` outbox row atomically. Outbox delivery is at least once; DLQ contains only IDs and bounded reason codes.
 
 ## 6. Security, RBAC, & PCI/PII Scope
 
-Merchant users can access only their tenant and own application; staff access is permission- and assignment-scoped. Enforce tenant and object authorization in the service, field-level allowlists, CSRF/session security for browser flows, rate limits, and audit trails for staff reads/changes. Encrypt PII at rest and in transit, minimize fields, restrict database support access, and use synthetic non-production data. Short-lived evidence upload/download grants are scoped to one object and purpose. Reject cardholder data at the UI/API boundary and apply global PCI prohibition; no sensitive field is logged or emitted in telemetry.
+Authenticate partner services and merchant users; enforce tenant/object scope before BAP access. Encrypt company/contact/owner/address data at rest and in transit, apply purpose limitation and deletion/retention rules, and restrict support access. Acquirer credentials are stored in the secrets manager and used only by the adapter. The hosted URL is treated as a bearer secret; use no-store responses, restrictive referrer policy, allowlisted frame origins, and never write it to browser storage/analytics. No cardholder data or PFC secret value is collected or returned.
 
 ## 7. OpenTelemetry Spans, Metrics, & Alerts
 
-Trace API validation, persistence, evidence metadata checks, and outbox publication; propagate W3C trace context. Metrics include draft/submission rates, validation failure codes, duplicate requests, stale revisions, evidence scan age/failure, API RED metrics, outbox backlog/age, and database saturation. No PII or unbounded application identifier labels. Alert on stuck evidence checks, outbox SLA breach, elevated submission errors, and abnormal rejected/duplicate rates.
+Instrument request validation, idempotency reservation, adapter call outcome/latency, BAP/MER response persistence, and outbox. Propagate trace context but redact payloads and launch URL. Metrics include create requests/outcomes, reconciliation age, duplicate/conflict rates, API latency, profile validation failures, returned location count, outbox age and DB saturation. Alert on ambiguous creates, profile drift, elevated provider errors and ID mappings not durably persisted.
 
 ## 8. Non-Functional Requirements (Latency, SLA, Concurrency)
 
-Target API p95 <= 400 ms for ordinary reads/writes and <= 1 s for submission validation and durable acceptance, excluding evidence upload. Submission becomes visible only after commit; the event is delivered asynchronously. Support resumable drafts, safe retries, bounded request/payload sizes, per-tenant throttling, and concurrency through optimistic locking. Initial availability objective is 99.9% monthly. Retention and deletion are policy-configured and auditable; capacity and final SLOs require production load evidence.
+Partner validation and local persistence target p95 <= 400 ms. Synchronous create latency necessarily includes the acquirer response and is governed by configured connect/read timeouts and provider SLO, not a local completion guarantee. API availability target is 99.9%; track provider availability separately. Enforce bounded request size/location count from acquirer contract, per-tenant rate limits, idempotency retention, and optimistic concurrency for draft edits. Reconciliation must recover a lost synchronous response without duplicate BAP creation.
 
 ## 9. Hexagonal Package Layout & Coding Agent Guardrails
 
 ```text
 com.acquirer.onboarding.intake
-  domain/application/             # MerchantApplication, revisions, validation rules
-  application/port/in/            # Draft, submit, amend, query use cases
-  application/port/out/           # Repository, clock, evidence, outbox ports
-  adapter/in/web/                 # REST controllers and DTO mapping
-  adapter/in/kafka/               # Intake command consumer
-  adapter/out/persistence/        # JPA, Flyway mapping, inbox/outbox
-  adapter/out/evidence/           # Blob Store metadata integration
+  domain/boarding/               # Partner request, BAP/MER references, invariants
+  application/port/in/           # Create, query and launch handoff use cases
+  application/port/out/          # Repository, acquirer, outbox, clock ports
+  adapter/in/web/                # Tenant-authorized REST API
+  adapter/out/acquirer/           # Versioned PARTIAL create wire adapter
+  adapter/out/persistence/       # Encrypted mappings, inbox/outbox, migrations
+  adapter/out/kafka/              # Sanitized outbox publisher
   configuration/
 ```
 
-Keep PII out of events, logs, metrics, and traces. Do not let the BFF or another slice write intake tables. Do not overwrite accepted revisions, trust client-supplied tenant IDs, accept arbitrary evidence URLs, or upload documents through the application database. Contract changes must preserve event compatibility and update focused API/event tests.
+Never put PII or launch URL in Kafka/logs/traces. Do not treat the initial partner data as final after hosted handoff; the merchant can edit it. Do not call provider APIs inside a database transaction or create a BAP twice after an ambiguous timeout. Preserve the synchronous BAP/MER IDs and stable partner references; keep provider-specific enum mappings out of domain logic.

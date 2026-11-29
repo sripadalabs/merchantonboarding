@@ -1,84 +1,70 @@
-# 02 — KYB/KYC Compliance
+# 02 — Acquirer Application Status
 
 ## 1. C4 Component Diagram
 
 ```mermaid
 C4Component
-    title KYB/KYC Compliance - Components
-    Container_Boundary(compliance, "KYB/KYC Compliance Service") {
-        Component(api, "Compliance Case API", "Spring MVC", "Exposes authorized case status and remediation actions")
-        Component(handler, "Verification Command Handler", "Kafka adapter", "Deduplicates and accepts verification commands")
-        Component(case, "Verification Case", "DDD aggregate", "Owns KYB/KYC attempts, outcomes, and evidence requirements")
-        Component(policy, "Compliance Policy", "Domain service", "Applies provider routing, retry, and review thresholds")
-        Component(provider, "Provider Gateway", "Hexagonal adapter", "Normalizes provider requests and results")
-        Component(outbox, "Inbox / Outbox", "Kafka + PostgreSQL", "Deduplication and durable outcome publication")
+    title Acquirer BAP Status Projection - Components
+    Container_Boundary(status, "Acquirer Application Status Service") {
+        Component(consumer, "BAP Status Consumer", "Kafka adapter", "Consumes verified parent status facts")
+        Component(projector, "Native Status Projector", "Application layer", "Preserves BAP native code, description and previous status")
+        Component(readApi, "BAP Status API", "Spring MVC / OpenAPI 3.1", "Returns parent status timeline to authorized users")
+        Component(history, "Status History", "DDD read model", "Audits acquirer status/action observations without inventing review steps")
     }
-    ContainerDb(db, "Compliance PostgreSQL", "PostgreSQL", "Cases, minimized outcomes, inbox and outbox")
-    ContainerQueue(kafka, "Kafka Event Broker", "Apache Kafka", "Verification commands and outcomes")
-    System_Ext(vendor, "KYB/KYC Providers", "Business and identity verification APIs")
-    System_Ext(blob, "Document Blob Store", "Evidence by opaque reference")
-    Rel(kafka, handler, "Delivers start and remediation commands")
-    Rel(handler, case, "Starts or resumes authorized attempt")
-    Rel(case, policy, "Evaluates required checks")
-    Rel(policy, provider, "Selects approved provider adapter")
-    Rel(provider, vendor, "HTTPS / provider idempotency")
-    Rel(api, case, "Reads case or records remediation")
-    Rel(case, db, "Persists case and outbox atomically")
-    Rel(outbox, kafka, "Publishes verification outcomes")
-    Rel(case, blob, "Checks scoped evidence references")
+    ContainerDb(db, "Status Projection PostgreSQL", "PostgreSQL", "Parent BAP status history and latest projection")
+    ContainerQueue(kafka, "Kafka Event Broker", "Apache Kafka", "Verified sanitized orchestrator lifecycle events")
+    Rel(kafka, consumer, "Delivers acquirer application status observations")
+    Rel(consumer, projector, "Applies idempotent BAP update")
+    Rel(projector, history, "Stores native status observation")
+    Rel(history, db, "Persists projection and action identity")
+    Rel(readApi, history, "Queries authorized BAP timeline")
 ```
 
 ## 2. Tech Stack & Runtime Isolation
 
-Java 21+, Spring Boot 3.x, Spring Security, PostgreSQL/Flyway, Kafka, OpenAPI 3.1, AsyncAPI 2.6, OpenTelemetry, React 18+ Compliance MFE, and platform-managed provider secrets. Deploy as an isolated service with a dedicated database and provider-specific egress policies. Provider adapters are isolated behind ports, have per-provider credentials, timeouts, circuit breakers, and independent health/capacity controls.
-
-The service is the source of truth for verification cases and normalized outcomes. It is not the final underwriting authority and does not own the onboarding journey. Vendor raw payloads are transiently processed in memory where feasible; persist only required decision evidence, provider reference, and minimized reason codes under retention policy.
+Java 21+, Spring Boot 3.x, Spring Security, PostgreSQL/Flyway, Kafka, OpenAPI 3.1, AsyncAPI 2.6, OpenTelemetry, and a React 18+ BAP Status MFE. This slice is a read-side projection of acquirer-managed application progress, not an internal compliance decision engine. It owns no acquirer API credentials or webhook endpoint. Its input is the orchestrator's verified, sanitized status event.
 
 ## 3. Domain Model & Spring State Machine Persistence Schema
 
-**Business responsibility:** perform business-entity and beneficial-owner verification, identity checks, remediation evidence handling, and compliance escalation; publish authoritative normalized outcomes for the orchestrator.
+**Business responsibility:** present the parent BAP lifecycle as reported by the acquirer, including known native statuses such as `IN_PROGRESS`, `PARTIAL_APPROVAL`, and `APPROVED`; retain acquirer-supplied status descriptions such as signature/pending/review milestones as untrusted display metadata with safe rendering. Do not invent separate internal KYB/KYC, MPA-signature, underwriting, or risk outcomes. MPA signing and the review processes are acquirer-managed; the projection changes only when the verified acquirer callback reports a change.
 
-**Owned aggregates:** `VerificationCase` (application reference, jurisdiction, verification type, state, policy version); `VerificationAttempt` (attempt number, provider reference, idempotency key, start/deadline, normalized result); `EvidenceRequest` (evidence codes, opaque references, due date); `ComplianceReview` (reviewer, outcome code, audit reference). Do not duplicate the orchestrator's journey state. State transitions include requested, in-progress, passed, failed, remediation-required, manual-review, and closed.
+**Owned aggregates/read models:** `BAPStatusProjection` (opaque BAP ID/reference, native status string, native description, previous native status/description, observed timestamps, provider action reference, mapping version); `BAPStatusObservation` append-only event record. Native status is preserved verbatim as a bounded provider field, separately from any platform display bucket. Unknown values render as “status update received” and are surfaced for adapter mapping, never interpreted as approved.
 
-**Published domain events:** `KYBPassed`, `KYBFailed`, `KYBRemediationRequested`, `KYBManualReview`, `KYCPassed`, `KYCFailed`, `KYCRemediationRequested`, `KYCManualReview`, `RemediationEvidenceReceived`. **Consumed orchestrator commands:** `StartKYBVerification`, `StartKYCVerification`, `RequestRemediation`, `CancelProviderOperation`.
+**Consumed event:** `AcquirerApplicationStatusObserved` from the orchestrator, containing no PII, hosted URL or raw payload. **Published event:** none required; clients query the read API. This service does not consume commands for KYC/KYB or decide approval. It has no Spring State Machine; projection writes use optimistic versioning and event-id/action-id deduplication.
 
-**PCI-DSS scope classification:** out of CDE; verification data includes regulated PII and potentially identity evidence, but no cardholder data is necessary or allowed. Provider responses may be more sensitive than normalized outcome data and must not be copied wholesale into events or logs. Evidence is stored only in the approved encrypted document store.
-
-Each verification case is persisted with optimistic concurrency; provider callback/webhook handlers verify signatures, timestamp/replay window, provider correlation, and current attempt. Inbox and outcome outbox share the case transaction. No Spring State Machine is required; domain transition methods enforce legal lifecycle and deadlines.
+**PCI-DSS scope classification:** status/reference metadata only, outside the intended CDE. No personal application data, credentials, PAN/SAD, provider payload or raw status callback body is retained. The source callback audit remains restricted to the orchestrator.
 
 ## 4. OpenAPI 3.1 & AsyncAPI 2.6 Contracts
 
-REST endpoints expose case status and accept evidence-reference submission or authorized review action; they never return raw provider payloads or identity documents. AsyncAPI defines consumed verification/remediation/cancellation commands and published normalized outcome events. Contracts contain only opaque application/case references, stage, attempt, outcome enum, policy version, and stable reason code. Provider secrets and callback credentials are managed out of band.
+`openapi.yaml` exposes authorized BAP status and paginated history by BAP ID. Native status and description are clearly labelled as acquirer-provided; the API does not claim that `APPROVED` means every MER has usable credentials. `asyncapi.yaml` subscribes to sanitized BAP status observations. No callback or hosted URL is accepted or relayed here.
 
 ## 5. Error Handling, Outbox Retry, & DLQ Strategy
 
-Normalize vendor timeouts, rate limits, malformed responses, and unavailable services into bounded reason codes. Retry only when operation idempotency is established; use exponential backoff, jitter, provider-specific circuit breakers, and a 24-hour orchestrator deadline. Ambiguous provider outcomes transition to manual review rather than duplicate verification. Invalid provider signatures are rejected, audited, and alerted. Deterministic business failures are outcomes, not infrastructure retries. Kafka processing uses inbox deduplication; poison messages go to DLQ with sensitive vendor details redacted.
+Deduplicate by event ID and provider action reference. Reject mismatched BAP references and stale event versions; retain a redacted audit of ignored stale updates. Unknown status values are stored as unknown native strings within bounds and alerted for mapping. Consumer uses an inbox transaction and bounded retry for transient failures; malformed/unsupported events are sent to a sanitized DLQ. Never map absence of an event or status-description text to approval.
 
 ## 6. Security, RBAC, & PCI/PII Scope
 
-Require OIDC/workload identities, tenant boundaries, least-privilege compliance and operations roles, assignment checks, immutable audit for manual decisions, and scoped provider credentials. Encrypt case data and documents at rest/in transit. Provider callbacks use signature verification, nonce/timestamp replay protection, and allowlisted ingress. Redact PII, identity attributes, evidence URLs, credentials, and full provider errors from logs/traces. No PAN/SAD/CVV/PIN/track data or terminal secrets may enter this service.
+Require OIDC and enforce tenant/partner authorization on every BAP query. Operations staff access is audited. Escape provider status descriptions as plain text; do not render markup or URLs. The service stores no merchant names, contact data, hosted URLs, application forms, credentials or cardholder data. Keep API responses cache-controlled according to tenant access and avoid exposing raw acquirer action metadata beyond authorized roles.
 
 ## 7. OpenTelemetry Spans, Metrics, & Alerts
 
-Instrument command handling, policy evaluation (without subject attributes), provider request latency/outcome, callback validation, evidence lifecycle, and event publishing. Metrics include verification volume/outcome by provider and country-policy code (bounded), provider latency/error/timeout, retry/circuit state, cases older than SLA, manual-review queue age, evidence scan status, outbox age, and DLQ count. No names, DOB, identity numbers, document IDs, or provider payloads in telemetry. Alert on signature failures, provider SLA degradation, stale cases, and retry exhaustion.
+Instrument Kafka consumption, projection version conflicts, read API and status age. Bounded metrics include known/unknown native status, duplicate/stale events, projection lag and consumer lag. No BAP ID, partner reference, description text, PII or provider payload as a metric label. Alert on unknown native values, stale parent status, DLQ growth and projection lag.
 
 ## 8. Non-Functional Requirements (Latency, SLA, Concurrency)
 
-Case status API p95 <= 300 ms; command durable acceptance p95 <= 500 ms. Provider workflows are asynchronous with a default 24-hour deadline and explicit manual-review path; record provider wait separately from platform processing time. Sustain configured burst capacity with bounded concurrency per provider and fair tenant quotas. Availability objective is 99.9% for case API and durable command acceptance; provider-dependent completion is measured separately. Maintain audit and evidence retention per legal/compliance policy.
+Status reads target p95 <= 300 ms; projection updates are asynchronous after durable orchestrator event publication. Availability target is 99.9%. Read-model lag is measured separately from acquirer callback delivery, which is an external dependency. Use cursor pagination and bounded history retention. No service-defined deadline may be presented as the acquirer's review SLA.
 
 ## 9. Hexagonal Package Layout & Coding Agent Guardrails
 
 ```text
-com.acquirer.onboarding.compliance
-  domain/case/                  # VerificationCase, attempts, normalized result
-  domain/policy/                # provider selection and pure compliance rules
-  application/port/in/          # Start, remediate, query, review use cases
-  application/port/out/         # Case, provider, evidence, outbox ports
-  adapter/in/kafka/             # Commands and verified provider callbacks
-  adapter/in/web/               # Authorized case endpoints
-  adapter/out/provider/          # One adapter per approved vendor
-  adapter/out/persistence/       # JPA, inbox/outbox, migrations
+com.acquirer.onboarding.acquirerstatus
+  domain/projection/             # Native BAP status and append-only observations
+  application/port/in/            # Consume event and query history use cases
+  application/port/out/           # Projection repository and inbox ports
+  adapter/in/kafka/               # Sanitized orchestrator event consumer
+  adapter/in/web/                 # Tenant-authorized status API
+  adapter/out/persistence/        # JPA, inbox, migrations
   configuration/
 ```
 
-Never place raw provider responses or evidence in shared messages. Preserve verification attempt identity and provider idempotency; do not make a provider call inside a database transaction. Do not convert timeout/unknown into pass, skip callback verification, bypass human-review audit, or expand data retention without approval. Update contract compatibility tests for each event addition/change.
+Do not implement internal KYB/KYC stages, reinterpret provider descriptions as trusted workflow states, or make decisions on behalf of the acquirer. Preserve unknown native values, enforce tenant scope, and keep the read model derived only from verified events.
