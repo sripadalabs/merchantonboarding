@@ -1,110 +1,58 @@
 openapi: 3.1.0
 info:
-  title: Underwriting & Risk API
-  version: 1.0.0
-  summary: Authorized risk assessment and underwriting review
+  title: Merchant Location Status API
+  version: 2.0.0
+  summary: Read per-MER acquirer-native status and parent/child approval aggregation
 security:
-  - OAuth2: [underwriting:read]
+  - OAuth2: [location:read]
 paths:
-  /v1/applications/{applicationId}/assessments:
+  /v1/boarding-applications/{bapId}/locations:
     parameters:
-      - name: applicationId
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-    post:
-      operationId: requestAssessment
-      summary: Request an assessment for a submitted application revision
-      security:
-        - OAuth2: [underwriting:assess]
-      parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [applicationRevision]
-              properties:
-                applicationRevision:
-                  type: integer
-                  minimum: 1
-      responses:
-        '202':
-          description: Assessment request durably accepted.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AssessmentAccepted'
-        '400':
-          $ref: '#/components/responses/Problem'
-        '403':
-          $ref: '#/components/responses/Problem'
-        '409':
-          $ref: '#/components/responses/Problem'
-  /v1/assessments/{assessmentId}:
-    parameters:
-      - name: assessmentId
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
+      - $ref: '#/components/parameters/BapId'
     get:
-      operationId: getAssessment
-      summary: Read assessment status and approved explanation codes
-      responses:
-        '200':
-          description: Assessment projection; no raw bureau report is returned.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Assessment'
-        '403':
-          $ref: '#/components/responses/Problem'
-        '404':
-          $ref: '#/components/responses/Problem'
-  /v1/assessments/{assessmentId}/decision:
-    post:
-      operationId: recordUnderwritingDecision
-      summary: Submit an authorized human decision for a manual-review assessment
-      security:
-        - OAuth2: [underwriting:decide]
+      operationId: listBapLocations
+      summary: List each child MER independently under its parent BAP
       parameters:
-        - name: assessmentId
-          in: path
-          required: true
+        - name: cursor
+          in: query
           schema:
             type: string
-            format: uuid
-        - $ref: '#/components/parameters/IdempotencyKey'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/DecisionRequest'
+            maxLength: 256
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
       responses:
-        '202':
-          description: Decision durably accepted for publication.
+        '200':
+          description: MER statuses with separate internal credential-readiness projection.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/DecisionAccepted'
+                $ref: '#/components/schemas/LocationPage'
         '403':
           $ref: '#/components/responses/Problem'
         '404':
           $ref: '#/components/responses/Problem'
-        '409':
-          description: Assessment is stale or no longer awaits a decision.
+  /v1/merchants/{merId}/status:
+    parameters:
+      - $ref: '#/components/parameters/MerId'
+    get:
+      operationId: getMerchantLocationStatus
+      summary: Read one authorized merchant location status and PFC metadata
+      responses:
+        '200':
+          description: Acquirer-native MER status plus independent PFC retrieval state.
           content:
-            application/problem+json:
+            application/json:
               schema:
-                $ref: '#/components/schemas/Problem'
+                $ref: '#/components/schemas/MerchantLocationStatus'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
 components:
   securitySchemes:
     OAuth2:
@@ -113,18 +61,20 @@ components:
         clientCredentials:
           tokenUrl: /oauth2/token
           scopes:
-            underwriting:read: Read assigned underwriting assessments.
-            underwriting:assess: Request an assessment for an authorized application.
-            underwriting:decide: Record a manual underwriting decision.
+            location:read: Read authorized BAP/MER lifecycle projections.
   parameters:
-    IdempotencyKey:
-      name: Idempotency-Key
-      in: header
+    BapId:
+      name: bapId
+      in: path
       required: true
       schema:
-        type: string
-        minLength: 16
-        maxLength: 128
+        $ref: '#/components/schemas/ProviderResourceId'
+    MerId:
+      name: merId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/ProviderResourceId'
   responses:
     Problem:
       description: RFC 7807 Problem Details.
@@ -133,89 +83,96 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
   schemas:
-    AssessmentAccepted:
-      type: object
-      required: [assessmentId, applicationId, status, acceptedAt]
-      properties:
-        assessmentId:
-          type: string
-          format: uuid
-        applicationId:
-          type: string
-          format: uuid
-        status:
-          const: ACCEPTED
-        acceptedAt:
-          type: string
-          format: date-time
-    Assessment:
+    ProviderResourceId:
+      type: string
+      minLength: 1
+      maxLength: 128
+      pattern: '^[A-Za-z0-9_-]+$'
+    NativeStatus:
+      type: string
+      minLength: 1
+      maxLength: 64
+      description: Acquirer-native value; never inferred from description.
+    PlatformConfiguration:
       type: object
       additionalProperties: false
-      required: [assessmentId, applicationId, applicationRevision, status, policyVersion, version]
+      required: [pfcId, providerType, retrievalState]
       properties:
-        assessmentId:
+        pfcId:
+          $ref: '#/components/schemas/ProviderResourceId'
+        providerType:
           type: string
-          format: uuid
-        applicationId:
-          type: string
-          format: uuid
-        applicationRevision:
-          type: integer
-        status:
-          type: string
-          enum: [ACCEPTED, IN_PROGRESS, APPROVED, DECLINED, MANUAL_REVIEW, FAILED]
-        decision:
+          maxLength: 64
+        credentialType:
           type: [string, 'null']
-          enum: [APPROVED, DECLINED, MANUAL_REVIEW, null]
-        reasonCodes:
-          type: array
-          items:
-            type: string
-            pattern: '^[A-Z0-9_]{2,64}$'
-        policyVersion:
-          type: string
-        version:
-          type: integer
-          minimum: 0
-        decidedAt:
+          enum: [CARD, ACH, OTHER, null]
+        nativeStatus:
           type: [string, 'null']
-          format: date-time
-    DecisionRequest:
+          maxLength: 64
+        retrievalState:
+          type: string
+          enum: [NOT_REQUESTED, PENDING, AVAILABLE, FAILED]
+    MerchantLocationStatus:
       type: object
       additionalProperties: false
-      required: [decision, reasonCodes, expectedVersion]
+      required: [bapId, merId, nativeMerStatus, internalLifecycle, platformConfigurations]
       properties:
-        decision:
+        bapId:
+          $ref: '#/components/schemas/ProviderResourceId'
+        merId:
+          $ref: '#/components/schemas/ProviderResourceId'
+        partnerReference:
           type: string
-          enum: [APPROVE, DECLINE, REQUEST_REMEDIATION]
-        reasonCodes:
+          maxLength: 128
+        nativeMerStatus:
+          $ref: '#/components/schemas/NativeStatus'
+        nativeStatusDescription:
+          type: [string, 'null']
+          maxLength: 256
+          description: Provider-controlled display text; escape before rendering.
+        internalLifecycle:
+          type: string
+          enum: [MER_CREATED, MER_IN_PROGRESS, MER_INACTIVE, MER_ACTIVE, CREDENTIALS_PENDING, CREDENTIALS_AVAILABLE]
+        lastObservedAt:
+          type: [string, 'null']
+          format: date-time
+        platformConfigurations:
           type: array
-          minItems: 1
-          maxItems: 20
           items:
-            type: string
-            pattern: '^[A-Z0-9_]{2,64}$'
-        expectedVersion:
-          type: integer
-          minimum: 0
-        reviewerNote:
-          type: string
-          maxLength: 1000
-          description: Restricted PII-aware note, excluded from events and telemetry.
-    DecisionAccepted:
+            $ref: '#/components/schemas/PlatformConfiguration'
+    LocationPage:
       type: object
-      required: [assessmentId, decisionId, status, correlationId]
+      additionalProperties: false
+      required: [bapId, nativeBapStatus, locations]
       properties:
-        assessmentId:
-          type: string
-          format: uuid
-        decisionId:
-          type: string
-          format: uuid
-        status:
-          const: ACCEPTED
-        correlationId:
-          type: string
+        bapId:
+          $ref: '#/components/schemas/ProviderResourceId'
+        nativeBapStatus:
+          $ref: '#/components/schemas/NativeStatus'
+        locations:
+          type: array
+          items:
+            $ref: '#/components/schemas/MerchantLocationStatus'
+        nextCursor:
+          type: [string, 'null']
+        aggregation:
+          type: object
+          additionalProperties: false
+          required: [activeCount, inactiveCount, configuredLocationsReady]
+          properties:
+            activeCount:
+              type: integer
+              minimum: 0
+            inactiveCount:
+              type: integer
+              minimum: 0
+            configuredLocationsReady:
+              type: integer
+              minimum: 0
+            readiness:
+              type: string
+              enum: [PENDING, SOME_LOCATIONS_READY, ALL_CONFIGURED_LOCATIONS_READY]
+              description: Internal readiness; separate from native BAP approval.
     Problem:
       type: object
       required: [type, title, status]

@@ -1,50 +1,27 @@
 asyncapi: 2.6.0
 info:
   title: Merchant Intake Messaging
-  version: 1.0.0
-  description: Intake command handling and immutable application lifecycle events.
+  version: 2.0.0
+  description: >
+    Publishes the identifiers/status from synchronous PARTIAL BAP creation.
+    Application PII and the bearer hosted-experience URL never enter Kafka.
 defaultContentType: application/cloudevents+json
 channels:
-  acquirer.onboarding.intake.commands.v1:
-    description: Commands directed to the merchant intake bounded context.
-    subscribe:
-      operationId: consumeIntakeCommand
-      message:
-        oneOf:
-          - $ref: '#/components/messages/RequestApplicationAmendment'
-          - $ref: '#/components/messages/RequestRemediation'
   acquirer.onboarding.intake.events.v1:
-    description: Immutable facts emitted after intake database commit.
+    description: Durable facts about accepted partner application resources.
     publish:
-      operationId: publishIntakeEvent
+      operationId: publishBoardingApplicationCreated
       message:
-        oneOf:
-          - $ref: '#/components/messages/ApplicationSubmitted'
-          - $ref: '#/components/messages/ApplicationAmended'
+        $ref: '#/components/messages/BoardingApplicationCreated'
 components:
   messages:
-    RequestApplicationAmendment:
-      name: RequestApplicationAmendment
+    BoardingApplicationCreated:
+      name: BoardingApplicationCreated
       contentType: application/cloudevents+json
       payload:
-        $ref: '#/components/schemas/RequestApplicationAmendment'
-    RequestRemediation:
-      name: RequestRemediation
-      contentType: application/cloudevents+json
-      payload:
-        $ref: '#/components/schemas/RequestRemediation'
-    ApplicationSubmitted:
-      name: ApplicationSubmitted
-      contentType: application/cloudevents+json
-      payload:
-        $ref: '#/components/schemas/ApplicationSubmitted'
-    ApplicationAmended:
-      name: ApplicationAmended
-      contentType: application/cloudevents+json
-      payload:
-        $ref: '#/components/schemas/ApplicationAmended'
+        $ref: '#/components/schemas/BoardingApplicationCreated'
   schemas:
-    Envelope:
+    CloudEvent:
       type: object
       required: [specversion, id, source, type, time, datacontenttype, correlationid, sagaid, idempotencykey, tenantid, data]
       properties:
@@ -52,7 +29,7 @@ components:
           const: '1.0'
         id:
           type: string
-          format: uuid
+          minLength: 1
         source:
           type: string
           format: uri
@@ -63,11 +40,13 @@ components:
           format: date-time
         datacontenttype:
           const: application/json
+        dataschema:
+          type: string
+          format: uri
         correlationid:
           type: string
         sagaid:
           type: string
-          format: uuid
         idempotencykey:
           type: string
         tenantid:
@@ -76,84 +55,38 @@ components:
           type: string
         data:
           type: object
-    RequestApplicationAmendment:
+    BoardingApplicationCreated:
       allOf:
-        - $ref: '#/components/schemas/Envelope'
+        - $ref: '#/components/schemas/CloudEvent'
         - type: object
           properties:
             type:
-              const: com.acquirer.onboarding.intake.request-amendment.v1
+              const: com.acquirer.onboarding.intake.boarding-application-created.v1
             data:
               type: object
-              required: [applicationId, reasonCode]
+              required: [bapId, applicationType, partnerReference, merchants]
               properties:
-                applicationId:
+                bapId:
                   type: string
-                  format: uuid
-                reasonCode:
+                applicationType:
+                  const: PARTIAL
+                partnerReference:
                   type: string
-    RequestRemediation:
-      allOf:
-        - $ref: '#/components/schemas/Envelope'
-        - type: object
-          properties:
-            type:
-              const: com.acquirer.onboarding.intake.request-remediation.v1
-            data:
-              type: object
-              required: [applicationId, evidenceCodes, dueAt]
-              properties:
-                applicationId:
+                nativeStatus:
                   type: string
-                  format: uuid
-                evidenceCodes:
-                  type: array
-                  uniqueItems: true
-                  items:
-                    type: string
-                dueAt:
+                createdAt:
                   type: string
                   format: date-time
-    ApplicationSubmitted:
-      allOf:
-        - $ref: '#/components/schemas/Envelope'
-        - type: object
-          properties:
-            type:
-              const: com.acquirer.onboarding.intake.application-submitted.v1
-            data:
-              type: object
-              required: [applicationId, applicationRevision, submittedAt]
-              properties:
-                applicationId:
-                  type: string
-                  format: uuid
-                applicationRevision:
-                  type: integer
-                  minimum: 1
-                submittedAt:
-                  type: string
-                  format: date-time
-                evidenceReferenceIds:
+                merchants:
                   type: array
+                  minItems: 1
                   items:
-                    type: string
-                    format: uuid
-    ApplicationAmended:
-      allOf:
-        - $ref: '#/components/schemas/Envelope'
-        - type: object
-          properties:
-            type:
-              const: com.acquirer.onboarding.intake.application-amended.v1
-            data:
-              type: object
-              required: [applicationId, previousRevision, revision]
-              properties:
-                applicationId:
-                  type: string
-                  format: uuid
-                previousRevision:
-                  type: integer
-                revision:
-                  type: integer
+                    type: object
+                    required: [merId, partnerReference, nativeStatus]
+                    properties:
+                      merId:
+                        type: string
+                      partnerReference:
+                        type: string
+                      nativeStatus:
+                        type: string

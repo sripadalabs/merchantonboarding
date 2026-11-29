@@ -1,80 +1,75 @@
-# 03 — Underwriting & Risk
+# 03 — Merchant Location Approval
 
 ## 1. C4 Component Diagram
 
 ```mermaid
 C4Component
-    title Underwriting and Risk - Components
-    Container_Boundary(risk, "Underwriting & Risk Service") {
-        Component(api, "Decision Workbench API", "Spring MVC", "Reads assigned cases and accepts authorized decisions")
-        Component(handler, "Assessment Command Handler", "Kafka adapter", "Accepts assessment requests and correlated verification facts")
-        Component(assessment, "Risk Assessment", "DDD aggregate", "Owns input references, policy version, score bands, decision lifecycle")
-        Component(engine, "Policy Evaluator", "Domain service", "Evaluates explainable rules against normalized facts")
-        Component(review, "Manual Review Service", "Application service", "Routes exceptions to authorized human adjudication")
-        Component(outbox, "Inbox / Outbox", "Kafka + PostgreSQL", "Deduplicates inputs and publishes decisions")
+    title Per-MER Acquirer Approval Projection - Components
+    Container_Boundary(approval, "Merchant Location Approval Service") {
+        Component(consumer, "MER Lifecycle Consumer", "Kafka adapter", "Consumes verified location status and lifecycle facts")
+        Component(projector, "Location Projector", "Application layer", "Projects each MER independently and retains removal history")
+        Component(rollup, "Approval Aggregator", "Domain service", "Separates native BAP partial approval from per-location status")
+        Component(api, "Location Status API", "Spring MVC / OpenAPI 3.1", "Returns authorized location status and parent-child summary")
+        Component(review, "Approval Read Model", "DDD read model", "Tracks native location status without performing underwriting")
     }
-    ContainerDb(db, "Underwriting PostgreSQL", "PostgreSQL", "Assessments, decisions, audit, inbox/outbox")
-    ContainerQueue(kafka, "Kafka Event Broker", "Apache Kafka", "Assessment commands, compliance facts, decisions")
-    System_Ext(bureau, "Credit Bureau", "Business credit data")
-    Rel(kafka, handler, "Delivers assessment requests")
-    Rel(handler, assessment, "Creates or updates assessment")
-    Rel(assessment, engine, "Evaluates versioned policy")
-    Rel(engine, bureau, "Requests permitted credit attributes")
-    Rel(api, review, "Records reviewer decision")
-    Rel(review, assessment, "Applies authorized adjudication")
-    Rel(assessment, db, "Persists decision and outbox atomically")
-    Rel(outbox, kafka, "Publishes underwriting outcome")
+    ContainerDb(db, "Location Status PostgreSQL", "PostgreSQL", "Per-MER native status, action history and aggregates")
+    ContainerQueue(kafka, "Kafka Event Broker", "Apache Kafka", "Sanitized MER/BAP lifecycle facts")
+    Rel(kafka, consumer, "Delivers merchant location lifecycle facts")
+    Rel(consumer, projector, "Applies one MER delta idempotently")
+    Rel(projector, review, "Persists native MER status")
+    Rel(review, rollup, "Calculates parent/child summary")
+    Rel(rollup, db, "Persists aggregate projection")
+    Rel(api, review, "Queries per-location status and history")
 ```
 
 ## 2. Tech Stack & Runtime Isolation
 
-Java 21+, Spring Boot 3.x/Security, PostgreSQL with Flyway, Kafka, OpenAPI 3.1, AsyncAPI 2.6, OpenTelemetry, and React 18+ Underwriting MFE. A dedicated service identity, database, broker ACL, bureau credential, policy configuration, and deployment pipeline isolate the bounded context. Risk policy versions are immutable once used; new policy releases are explicit and auditable.
+Java 21+, Spring Boot 3.x/Security, PostgreSQL/Flyway, Kafka, OpenAPI 3.1, AsyncAPI 2.6, OpenTelemetry, and a React 18+ Location Status MFE. This slice is a read-side projection of acquirer underwriting/approval outcomes, not a bureau integration, scoring engine, or human underwriting authority. The acquirer performs its own compliance, risk and underwriting; the service cannot approve/decline or mutate an acquirer decision.
 
 ## 3. Domain Model & Spring State Machine Persistence Schema
 
-**Business responsibility:** assess application risk using approved compliance outcomes, credit attributes, and versioned policy; return approved, declined, or manual-review decisions with explainable stable reason codes.
+**Business responsibility:** reflect each child MER's acquirer-native lifecycle and present parent/child progress under partial approval without flattening separate merchant locations into one status.
 
-**Owned aggregates:** `RiskAssessment` (application revision, jurisdiction, policy version, input references, assessment status); `UnderwritingDecision` (decision ID, outcome, reason codes, decided-at, actor/policy provenance); `ReviewAssignment` (queue, assignee, due date, audit trail). Do not own compliance case facts or orchestration state. Persist only the minimum credit attributes and retention period authorized by policy; avoid storing bureau raw reports.
+**Owned aggregates/read models:** `MerchantLocationApprovalProjection` (BAP ID, MER ID, partner reference, native MER status/description, action reference and timestamp); `BAPLocationSummary` (counts and links between parent native status and child native statuses); append-only location observation history. Maintain one projection per MER. A callback for one location cannot update siblings. Removed children remain in history with their native inactive status and are excluded from active-location readiness counts.
 
-**Published domain events:** `UnderwritingApproved`, `UnderwritingDeclined`, `UnderwritingManualReview`. **Consumed orchestrator commands:** `AssessApplication`, `CreateManualReviewTask`, `CancelAssessment`. Normalized compliance facts may be consumed from the compliance event topic as assessment inputs; all are correlated to a specific application revision.
+**Consumed events:** `MerchantLocationAdded`, `MerchantLocationRemoved`, `MerchantLocationStatusObserved`, and parent `AcquirerApplicationStatusObserved`. **Published events:** none required; clients query the read model. `PARTIAL_APPROVAL` is a parent BAP-native status and does not mean each location is approved. Native child status `ACTIVE` does not mean all PFCs have been retrieved. Unknown status values are preserved but never treated as approval.
 
-**PCI-DSS scope classification:** out of CDE; handles business, credit, and possibly personal data, none of which should contain cardholder data. No PAN, SAD, CVV/CVC, PIN, track data, or terminal secrets. Decision events carry only outcome, decision ID, policy version, and controlled reason codes.
+No separate internal underwriting lifecycle or Spring State Machine is introduced. PostgreSQL uses optimistic versioning on each MER projection and idempotent callback/event keys; parent rollups are reproducible from child records and cannot be authoritative over provider status.
 
-Use optimistic versioning on assessments and immutable decision records. A repeat command with the same idempotency key returns the original decision; a request for a different application revision creates a distinct assessment. Final decisions cannot be silently overwritten; corrections are append-only and emit a superseding decision event.
+**PCI-DSS scope classification:** opaque BAP/MER references and status metadata; no raw application data, decision evidence, payment credentials, or cardholder data. PII remains in Intake and the acquirer-managed application.
 
 ## 4. OpenAPI 3.1 & AsyncAPI 2.6 Contracts
 
-REST supports assigned assessment reads, review queue operations, and role-protected human decision submission. The contract excludes raw bureau report and sensitive rule internals; explainability is expressed through approved reason codes. AsyncAPI documents assessment/review commands, compliance inputs, and published underwriting outcomes. Decision events include application ID/revision, decision ID, outcome, policy version, actor type, and reason codes.
+`openapi.yaml` supports paginated BAP location queries and individual MER status/history reads. Responses expose native status as provider-owned values, parent partial/full approval independently, and an explicit internal credential-readiness summary sourced from PFC metadata; never infer active payment credentials from approval alone. `asyncapi.yaml` consumes sanitized per-location and parent lifecycle facts. The service publishes no underwriting decision events.
 
 ## 5. Error Handling, Outbox Retry, & DLQ Strategy
 
-Validate that all required compliance inputs are complete and refer to the current application revision. A stale input or concurrent review returns a conflict and is not reinterpreted. Bureau timeout, rate limit, or unavailability uses bounded retry and a manual-review fallback before the 24-hour journey deadline; it never creates an automatic approval. Deterministic declines are valid domain outcomes. Persist decision and event intent atomically; consumers deduplicate through inbox. DLQ schema errors and invalid policy versions, alert owners, and support audited replay only after correction.
+Apply event/action deduplication and expected version checks per MER. Old or repeated callbacks cannot regress a location; unknown statuses are retained and flagged. Do not remove a child merely because it is absent from a later callback payload; only an explicit verified remove action sets it inactive. Transient consumer failures use bounded retries and inbox deduplication; poison data goes to a redacted DLQ and operational alert. Roll-up recalculation failure does not alter provider-native status and can be rebuilt.
 
 ## 6. Security, RBAC, & PCI/PII Scope
 
-Enforce tenant access and case assignment for underwriters; restrict policy administration and override roles separately. Human decisions require authenticated actor identity, reason code, expected assessment version, and immutable audit. Bureau access uses least-privilege credentials and permitted-purpose controls. Encrypt credit attributes, mask UI fields, apply retention/deletion policy, and strictly limit exports. No cardholder data or provider raw reports in logs, Kafka, traces, or general analytics.
+Require OIDC and enforce tenant/partner ownership of BAP and MER IDs. Underwriting/review staff can read only authorized assignments; this service grants no decision or override permissions. Treat native descriptions as untrusted text and escape on render. Store opaque references/status only; no owner details, contact/address data, credentials, PAN/SAD, callback bodies, or free-form review notes. Audit privileged status access.
 
 ## 7. OpenTelemetry Spans, Metrics, & Alerts
 
-Trace assessment lifecycle, policy version selection, bureau adapter calls, manual queue transitions, and outbox. Metrics include assessment latency/outcomes by bounded policy version and reason code, bureau latency/error rate, manual-review backlog/age, stale decisions, override counts, retries, outbox lag, and decision event delivery. Avoid merchant names, bureau identifiers, decision free text, and raw values. Alert on queue SLA breach, bureau degradation, unexplained outcome shifts, missing decision events, and DLQ growth.
+Trace event receipt, projection updates, version conflicts, roll-up calculation and queries. Metrics include active/inactive MER counts, locations by bounded native status, partial-approval duration, per-location projection age, duplicate/stale/unknown events, consumer lag and API RED metrics. Never tag by MER/BAP IDs or provider description. Alert on unknown native statuses, parent-child inconsistencies and stale location events.
 
 ## 8. Non-Functional Requirements (Latency, SLA, Concurrency)
 
-Assessment request durable acceptance p95 <= 500 ms; completed automated decision target p95 <= 5 s excluding bureau latency. Review reads p95 <= 300 ms. Manual-review time is measured separately from automated processing. Use fair queueing, per-tenant/provider concurrency limits, and optimistic locking. Initial API availability objective is 99.9%; automated decision completion SLO is tracked separately and cannot exceed valid-input/provider dependencies. Load-test policy evaluation and prohibit unbounded synchronous bureau waits.
+Location status reads target p95 <= 300 ms with cursor pagination. Parallel MER callbacks are independently versioned and must not serialize on a whole-BAP lock. Parent aggregates are eventually consistent within the measured event lag and are explicitly marked with observation time. Availability target is 99.9%. Acquirer review/approval timing is provider-managed; no internal underwriting SLA or inferred deadline is promised.
 
 ## 9. Hexagonal Package Layout & Coding Agent Guardrails
 
 ```text
-com.acquirer.onboarding.underwriting
-  domain/assessment/             # Assessment and immutable decision models
-  domain/policy/                 # Versioned pure policy rules
-  application/port/in/           # Assess, review, decide, query use cases
-  application/port/out/          # Assessment, bureau, assignment, outbox ports
-  adapter/in/web/                # Workbench API and authorization mapping
-  adapter/in/kafka/              # Commands and normalized compliance facts
-  adapter/out/bureau/            # Approved credit bureau adapter
-  adapter/out/persistence/       # JPA, audit, inbox/outbox, migrations
+com.acquirer.onboarding.locationapproval
+  domain/location/               # Per-MER native status projection
+  domain/aggregation/            # Parent/child read-model rules
+  application/port/in/            # Consume lifecycle and query use cases
+  application/port/out/           # Projection/inbox repository ports
+  adapter/in/kafka/               # Sanitized lifecycle event consumers
+  adapter/in/web/                 # Tenant-authorized status API
+  adapter/out/persistence/        # JPA, inbox, migration, rebuild
   configuration/
 ```
 
-Do not return raw bureau reports, expose policy secrets, or approve on missing/unknown inputs. Keep policy evaluation deterministic and versioned. Do not overwrite final decisions or omit actor/reason audit. Preserve application revision and idempotency semantics; update API/event contracts and policy regression tests together.
+Do not implement KYB/KYC or underwriting decisions. Keep native BAP status, native MER status, and internal PFC readiness distinct. Process add/remove actions explicitly, retain child history, and never infer approval from status descriptions or missing children.

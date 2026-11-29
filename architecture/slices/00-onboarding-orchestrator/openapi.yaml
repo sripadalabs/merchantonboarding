@@ -1,89 +1,41 @@
 openapi: 3.1.0
 info:
-  title: Onboarding Orchestrator API
-  version: 1.0.0
-  summary: Durable onboarding journey coordination and status
+  title: Acquirer Boarding Orchestrator API
+  version: 2.0.0
+  summary: Verified acquirer callbacks and BAP/MER lifecycle projections
   description: >
-    Provides authorized journey submission, status, timeline, and review actions.
-    Long-running work is accepted durably and completed asynchronously.
-tags:
-  - name: Journeys
-  - name: Reviews
+    Preserves acquirer-native BAP/MER statuses separately from the internal
+    parent-child saga. Callback verification is performed by the configured
+    trusted ingress and adapter before durable processing.
+security:
+  - OAuth2: [boarding:read]
 paths:
-  /v1/journeys:
-    post:
-      operationId: createJourney
-      summary: Start an onboarding journey for an accepted application
-      security:
-        - OAuth2: [journey:write]
-      parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
-        - $ref: '#/components/parameters/CorrelationId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CreateJourneyRequest'
-      responses:
-        '202':
-          description: Journey durably accepted; processing continues asynchronously.
-          headers:
-            Location:
-              schema:
-                type: string
-                format: uri-reference
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/JourneyAccepted'
-        '400':
-          $ref: '#/components/responses/Problem'
-        '401':
-          $ref: '#/components/responses/Problem'
-        '403':
-          $ref: '#/components/responses/Problem'
-        '409':
-          description: Idempotency key conflict or journey already exists.
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-        '422':
-          $ref: '#/components/responses/Problem'
-        '503':
-          $ref: '#/components/responses/Problem'
-  /v1/journeys/{journeyId}:
+  /v1/boarding-journeys/{bapId}:
+    parameters:
+      - $ref: '#/components/parameters/BapId'
     get:
-      operationId: getJourney
-      summary: Get the current authorized journey projection
-      security:
-        - OAuth2: [journey:read]
-      parameters:
-        - $ref: '#/components/parameters/JourneyId'
+      operationId: getBoardingJourney
+      summary: Read the authorized parent BAP and per-location summary
       responses:
         '200':
-          description: Current journey projection.
+          description: Internal parent projection plus separate native acquirer fields.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Journey'
-        '401':
-          $ref: '#/components/responses/Problem'
+                $ref: '#/components/schemas/BoardingJourney'
         '403':
           $ref: '#/components/responses/Problem'
         '404':
           $ref: '#/components/responses/Problem'
         '503':
           $ref: '#/components/responses/Problem'
-  /v1/journeys/{journeyId}/transitions:
+  /v1/boarding-journeys/{bapId}/locations:
+    parameters:
+      - $ref: '#/components/parameters/BapId'
     get:
-      operationId: listJourneyTransitions
-      summary: List a paginated, redacted transition history
-      security:
-        - OAuth2: [journey:read]
+      operationId: listMerchantLocations
+      summary: List independently progressing child MER projections
       parameters:
-        - $ref: '#/components/parameters/JourneyId'
         - name: cursor
           in: query
           schema:
@@ -98,55 +50,69 @@ paths:
             default: 50
       responses:
         '200':
-          description: Ordered transition page.
+          description: Paginated child locations with native status and PFC metadata only.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/TransitionPage'
-        '401':
-          $ref: '#/components/responses/Problem'
+                $ref: '#/components/schemas/LocationPage'
         '403':
           $ref: '#/components/responses/Problem'
         '404':
           $ref: '#/components/responses/Problem'
-  /v1/journeys/{journeyId}/reviews:
+  /v1/acquirer/callbacks/boarding:
     post:
-      operationId: decideManualReview
-      summary: Record an authorized manual-review decision
+      operationId: receiveAcquirerBoardingCallback
+      summary: Accept a provider-authenticated BAP or MER callback
+      description: >
+        Trusted ingress enforces the configured acquirer identity and integrity
+        profile (mutual TLS and any provider-contract signature validation).
+        Reject unverified callbacks. The action identifier is used for
+        deduplication and replay detection. Raw payloads and secrets are never
+        logged or forwarded to Kafka.
       security:
-        - OAuth2: [journey:review]
-      parameters:
-        - $ref: '#/components/parameters/JourneyId'
-        - $ref: '#/components/parameters/IdempotencyKey'
+        - AcquirerCallbackMutualTLS: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ReviewDecisionRequest'
+              oneOf:
+                - $ref: '#/components/schemas/BapStatusCallback'
+                - $ref: '#/components/schemas/MerchantMembershipCallback'
+                - $ref: '#/components/schemas/MerchantStatusCallback'
       responses:
         '202':
-          description: Decision durably accepted for transition processing.
+          description: Verified callback durably accepted for projection.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/JourneyAccepted'
+                $ref: '#/components/schemas/CallbackAccepted'
+        '200':
+          description: Verified duplicate; original outcome returned without reapplying.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CallbackAccepted'
         '400':
           $ref: '#/components/responses/Problem'
         '401':
-          $ref: '#/components/responses/Problem'
-        '403':
-          $ref: '#/components/responses/Problem'
-        '404':
-          $ref: '#/components/responses/Problem'
-        '409':
-          description: Journey is not awaiting a review or decision is stale.
+          description: Callback identity/integrity verification failed.
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-        '422':
-          $ref: '#/components/responses/Problem'
+        '409':
+          description: Action identity was replayed with conflicting content.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Callback could not be durably committed; provider may retry per its contract.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
 components:
   securitySchemes:
     OAuth2:
@@ -155,172 +121,284 @@ components:
         clientCredentials:
           tokenUrl: /oauth2/token
           scopes:
-            journey:read: Read journeys in the authorized tenant or assignment.
-            journey:write: Submit an accepted application to the journey.
-            journey:review: Record an authorized underwriting or operations review.
+            boarding:read: Read authorized boarding journey and location status.
+    AcquirerCallbackMutualTLS:
+      type: mutualTLS
+      description: >
+        Platform ingress verifies configured provider identity. Provider-specific
+        signatures, if defined by its security profile, are verified by the adapter.
   parameters:
-    JourneyId:
-      name: journeyId
+    BapId:
+      name: bapId
       in: path
       required: true
       schema:
-        type: string
-        format: uuid
-    IdempotencyKey:
-      name: Idempotency-Key
-      in: header
-      required: true
-      schema:
-        type: string
-        minLength: 16
-        maxLength: 128
-    CorrelationId:
-      name: X-Correlation-Id
-      in: header
-      required: false
-      schema:
-        type: string
-        maxLength: 128
+        $ref: '#/components/schemas/ProviderResourceId'
   responses:
     Problem:
-      description: RFC 7807 Problem Details response.
+      description: RFC 7807 Problem Details.
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
   schemas:
-    CreateJourneyRequest:
-      type: object
-      additionalProperties: false
-      required: [applicationId, applicationRevision]
-      properties:
-        applicationId:
-          type: string
-          format: uuid
-        applicationRevision:
-          type: integer
-          minimum: 1
-    JourneyAccepted:
-      type: object
-      additionalProperties: false
-      required: [journeyId, applicationId, state, acceptedAt, correlationId]
-      properties:
-        journeyId:
-          type: string
-          format: uuid
-        applicationId:
-          type: string
-          format: uuid
-        state:
-          $ref: '#/components/schemas/JourneyState'
-        acceptedAt:
-          type: string
-          format: date-time
-        correlationId:
-          type: string
-    Journey:
-      type: object
-      additionalProperties: false
-      required: [journeyId, applicationId, state, stateVersion, createdAt, updatedAt]
-      properties:
-        journeyId:
-          type: string
-          format: uuid
-        applicationId:
-          type: string
-          format: uuid
-        state:
-          $ref: '#/components/schemas/JourneyState'
-        stateVersion:
-          type: integer
-          minimum: 0
-        currentStage:
-          type: string
-          enum: [INTAKE, KYB, KYC, UNDERWRITING, MID_PROVISIONING, POST_APPROVAL_SETUP]
-        deadlineAt:
-          type: [string, 'null']
-          format: date-time
-        createdAt:
-          type: string
-          format: date-time
-        updatedAt:
-          type: string
-          format: date-time
-        terminalOutcome:
-          type: [string, 'null']
-          enum: [ACTIVE, REJECTED, null]
-    JourneyState:
+    ProviderResourceId:
       type: string
-      enum:
-        - SUBMITTED
-        - KYB_IN_PROGRESS
-        - KYB_FAILED
-        - KYC_IN_PROGRESS
-        - KYC_FAILED
-        - MANUAL_REVIEW
-        - UNDERWRITING_IN_PROGRESS
-        - MID_PROVISIONING
-        - POST_APPROVAL_SETUP
-        - REMEDIATION_REQUIRED
-        - ACTIVE
-        - REJECTED
-    ReviewDecisionRequest:
+      minLength: 1
+      maxLength: 128
+      pattern: '^[A-Za-z0-9_-]+$'
+    NativeStatus:
+      type: string
+      minLength: 1
+      maxLength: 64
+      description: Provider-native value; unknown values are retained, never mapped to success.
+    Action:
       type: object
       additionalProperties: false
-      required: [decision, reasonCode, expectedStateVersion]
+      required: [id, type, time_created]
       properties:
-        decision:
+        id:
+          $ref: '#/components/schemas/ProviderResourceId'
+        type:
           type: string
-          enum: [APPROVE, REJECT, REQUEST_REMEDIATION, RESUME_KYB, RESUME_KYC]
-        reasonCode:
-          type: string
-          pattern: '^[A-Z0-9_]{2,64}$'
-        expectedStateVersion:
-          type: integer
-          minimum: 0
-        remediationEvidenceCodes:
-          type: array
-          uniqueItems: true
-          items:
-            type: string
-            pattern: '^[A-Z0-9_]{2,64}$'
-          maxItems: 20
-    Transition:
-      type: object
-      additionalProperties: false
-      required: [transitionId, fromState, toState, eventType, occurredAt]
-      properties:
-        transitionId:
-          type: string
-          format: uuid
-        fromState:
-          type: [string, 'null']
-        toState:
-          $ref: '#/components/schemas/JourneyState'
-        eventType:
-          type: string
-        reasonCode:
-          type: [string, 'null']
-        actorType:
-          type: string
-          enum: [SYSTEM, MERCHANT, UNDERWRITER, OPERATIONS]
-        occurredAt:
+          enum:
+            - BOARDING_APPLICATION_STATUS_NOTIFICATION
+            - BOARDING_APPLICATION_MERCHANT_ADDED
+            - BOARDING_APPLICATION_MERCHANT_REMOVED
+            - MERCHANT_CREATE_STATUS_NOTIFICATION
+        time_created:
           type: string
           format: date-time
-    TransitionPage:
+        result_code:
+          type: string
+          maxLength: 64
+    PreviousStatus:
       type: object
       additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          $ref: '#/components/schemas/NativeStatus'
+        status_description:
+          type: string
+          maxLength: 256
+    MerchantSummary:
+      type: object
+      additionalProperties: false
+      required: [id, status]
+      properties:
+        id:
+          $ref: '#/components/schemas/ProviderResourceId'
+        reference:
+          type: string
+          maxLength: 128
+        status:
+          $ref: '#/components/schemas/NativeStatus'
+        time_last_updated:
+          type: string
+          format: date-time
+    BapStatusCallback:
+      type: object
+      additionalProperties: false
+      required: [id, application_type, status, action]
+      properties:
+        id:
+          $ref: '#/components/schemas/ProviderResourceId'
+        application_type:
+          const: PARTIAL
+        reference:
+          type: string
+          maxLength: 128
+        status:
+          $ref: '#/components/schemas/NativeStatus'
+        status_description:
+          type: string
+          maxLength: 256
+        previous_status:
+          $ref: '#/components/schemas/PreviousStatus'
+        time_created:
+          type: string
+          format: date-time
+        time_last_updated:
+          type: string
+          format: date-time
+        merchants:
+          type: array
+          items:
+            $ref: '#/components/schemas/MerchantSummary'
+          maxItems: 500
+        action:
+          allOf:
+            - $ref: '#/components/schemas/Action'
+          properties:
+            type:
+              const: BOARDING_APPLICATION_STATUS_NOTIFICATION
+    MerchantMembershipCallback:
+      type: object
+      additionalProperties: false
+      required: [id, application_type, action, merchants]
+      properties:
+        id:
+          $ref: '#/components/schemas/ProviderResourceId'
+        application_type:
+          const: PARTIAL
+        reference:
+          type: string
+          maxLength: 128
+        status:
+          $ref: '#/components/schemas/NativeStatus'
+        time_created:
+          type: string
+          format: date-time
+        time_last_updated:
+          type: string
+          format: date-time
+        merchants:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items:
+            $ref: '#/components/schemas/MerchantSummary'
+        action:
+          allOf:
+            - $ref: '#/components/schemas/Action'
+          properties:
+            type:
+              enum: [BOARDING_APPLICATION_MERCHANT_ADDED, BOARDING_APPLICATION_MERCHANT_REMOVED]
+    PlatformConfigurationSummary:
+      type: object
+      additionalProperties: false
+      required: [id, type]
+      properties:
+        id:
+          $ref: '#/components/schemas/ProviderResourceId'
+        type:
+          type: string
+          maxLength: 64
+          description: Provider configuration family; not credential material.
+    MerchantStatusCallback:
+      type: object
+      additionalProperties: false
+      required: [id, status, boarding_application, action]
+      properties:
+        id:
+          $ref: '#/components/schemas/ProviderResourceId'
+        status:
+          $ref: '#/components/schemas/NativeStatus'
+        status_description:
+          type: string
+          maxLength: 256
+        time_last_updated:
+          type: string
+          format: date-time
+        boarding_application:
+          type: object
+          additionalProperties: false
+          required: [id, status]
+          properties:
+            id:
+              $ref: '#/components/schemas/ProviderResourceId'
+            status:
+              $ref: '#/components/schemas/NativeStatus'
+        platform_configurations:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/PlatformConfigurationSummary'
+        action:
+          allOf:
+            - $ref: '#/components/schemas/Action'
+          properties:
+            type:
+              const: MERCHANT_CREATE_STATUS_NOTIFICATION
+    BoardingJourney:
+      type: object
+      additionalProperties: false
+      required: [bapId, internalState, nativeBapStatus, activeLocationCount, locationCount]
+      properties:
+        bapId:
+          $ref: '#/components/schemas/ProviderResourceId'
+        partnerReference:
+          type: string
+          maxLength: 128
+        internalState:
+          type: string
+          enum: [BAP_CREATE_PENDING, ACQUIRER_IN_PROGRESS, BAP_PARTIALLY_APPROVED, BAP_APPROVED, UNMAPPED]
+        nativeBapStatus:
+          $ref: '#/components/schemas/NativeStatus'
+        nativeStatusDescription:
+          type: [string, 'null']
+          maxLength: 256
+        observedAt:
+          type: [string, 'null']
+          format: date-time
+        activeLocationCount:
+          type: integer
+          minimum: 0
+        locationCount:
+          type: integer
+          minimum: 0
+        readiness:
+          type: string
+          enum: [PENDING, SOME_LOCATIONS_READY, ALL_CONFIGURED_LOCATIONS_READY]
+    MerchantLocation:
+      type: object
+      additionalProperties: false
+      required: [merId, nativeMerStatus, internalLifecycle]
+      properties:
+        merId:
+          $ref: '#/components/schemas/ProviderResourceId'
+        partnerReference:
+          type: string
+          maxLength: 128
+        nativeMerStatus:
+          $ref: '#/components/schemas/NativeStatus'
+        internalLifecycle:
+          type: string
+          enum: [MER_CREATED, MER_IN_PROGRESS, MER_INACTIVE, MER_ACTIVE, CREDENTIALS_PENDING, CREDENTIALS_AVAILABLE]
+        platformConfigurations:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformConfigurationReadiness'
+    PlatformConfigurationReadiness:
+      type: object
+      additionalProperties: false
+      required: [pfcId, providerType, retrievalState]
+      properties:
+        pfcId:
+          $ref: '#/components/schemas/ProviderResourceId'
+        providerType:
+          type: string
+          maxLength: 64
+        credentialType:
+          type: [string, 'null']
+          enum: [CARD, ACH, null]
+        retrievalState:
+          type: string
+          enum: [NOT_REQUESTED, PENDING, AVAILABLE, FAILED]
+    LocationPage:
+      type: object
       required: [items]
       properties:
         items:
           type: array
           items:
-            $ref: '#/components/schemas/Transition'
+            $ref: '#/components/schemas/MerchantLocation'
         nextCursor:
           type: [string, 'null']
+    CallbackAccepted:
+      type: object
+      additionalProperties: false
+      required: [accepted, duplicate]
+      properties:
+        accepted:
+          type: boolean
+        duplicate:
+          type: boolean
+        actionId:
+          $ref: '#/components/schemas/ProviderResourceId'
     Problem:
       type: object
-      description: RFC 7807 Problem Details with stable platform extensions.
       required: [type, title, status]
       properties:
         type:
@@ -340,15 +418,3 @@ components:
           type: string
         correlationId:
           type: string
-        errors:
-          type: array
-          items:
-            type: object
-            required: [code, message]
-            properties:
-              field:
-                type: string
-              code:
-                type: string
-              message:
-                type: string

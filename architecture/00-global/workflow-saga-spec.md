@@ -1,131 +1,95 @@
-# Onboarding Workflow Saga Specification
+# Acquirer Boarding Journey and Saga
 
-## Ownership and guarantees
+## Authority and boundaries
 
-The `00-onboarding-orchestrator` slice owns one persisted state machine per onboarding journey. It makes state transitions from accepted commands, correlated domain events, human decisions, and durable timeout events. Domain services own business facts and their own data; the saga stores only identifiers, lifecycle state, bounded decision summaries, deadlines, and opaque evidence references.
+The acquirer owns the Boarding Application (BAP), each child Merchant location (MER), hosted merchant data collection, MPA signing, underwriting/compliance decisions, native status descriptions, partial/full approval, and Platform Configuration (PFC) creation. The platform coordinates these interactions and maintains an auditable projection; it does not run separate KYB, KYC, underwriting, bank-validation, or acquirer-provisioning decision workflows for this adapter.
 
-The saga is not a distributed transaction. Each transition commits the state-machine context, journey projection, inbox deduplication marker, and outgoing commands/events in one PostgreSQL transaction. The outbox publisher delivers at least once. Consumers use `eventId`/`idempotencyKey` and their inbox transaction to achieve effectively-once business effects. No claim of end-to-end exactly-once delivery is made.
+One parent `BoardingJourney` represents a single acquirer BAP and owns a set of independently progressing `MerchantLocationJourney` children keyed by MER ID. BAP status and MER status remain distinct acquirer-native values alongside a separate internal projection. The BAP may be `PARTIAL_APPROVAL` while locations have different statuses. Overall BAP approval is not equivalent to every location having retrieved credentials. Platform activation/readiness is calculated per location and per PFC; it must not overwrite native status.
 
-## State and transition model
+The acquirer-specific REST payload and callback mapping live behind the `AcquirerBoardingPort` and one versioned adapter/configuration profile. Kafka carries only minimized identifiers, status codes, references, and non-sensitive configuration. A callback is durably accepted only after authentication/integrity verification, replay/idempotency checks, and an atomic PostgreSQL inbox, projection, audit, and outbox transaction.
+
+## Journey
 
 ```mermaid
 stateDiagram-v2
-    [*] --> SUBMITTED: ApplicationSubmitted
-    SUBMITTED --> KYB_IN_PROGRESS: BeginVerification
-    KYB_IN_PROGRESS --> KYC_IN_PROGRESS: KYB_PASSED
-    KYB_IN_PROGRESS --> KYB_FAILED: KYB_REJECTED
-    KYB_IN_PROGRESS --> REMEDIATION_REQUIRED: KYB_REMEDIATION_REQUESTED
-    KYB_IN_PROGRESS --> MANUAL_REVIEW: KYB_MANUAL_REVIEW
-    KYB_FAILED --> KYB_IN_PROGRESS: RetryVerification [retryable and within limit]
-    KYB_FAILED --> REJECTED: KYB_FINAL_FAILURE
-    KYC_IN_PROGRESS --> UNDERWRITING_IN_PROGRESS: KYC_PASSED
-    KYC_IN_PROGRESS --> KYC_FAILED: KYC_REJECTED
-    KYC_IN_PROGRESS --> REMEDIATION_REQUIRED: KYC_REMEDIATION_REQUESTED
-    KYC_IN_PROGRESS --> MANUAL_REVIEW: KYC_MANUAL_REVIEW
-    KYC_FAILED --> KYC_IN_PROGRESS: RetryVerification [retryable and within limit]
-    KYC_FAILED --> REJECTED: KYC_FINAL_FAILURE
-    MANUAL_REVIEW --> KYB_IN_PROGRESS: ResumeKYB [reviewer requested]
-    MANUAL_REVIEW --> KYC_IN_PROGRESS: ResumeKYC [reviewer requested]
-    MANUAL_REVIEW --> UNDERWRITING_IN_PROGRESS: ReviewApproved
-    MANUAL_REVIEW --> REMEDIATION_REQUIRED: ReviewRemediationRequested
-    MANUAL_REVIEW --> REJECTED: ReviewRejected
-    UNDERWRITING_IN_PROGRESS --> MID_PROVISIONING: UnderwritingApproved
-    UNDERWRITING_IN_PROGRESS --> MANUAL_REVIEW: UnderwritingManualReview
-    UNDERWRITING_IN_PROGRESS --> REJECTED: UnderwritingDeclined
-    MID_PROVISIONING --> POST_APPROVAL_SETUP: MIDProvisioned
-    MID_PROVISIONING --> MANUAL_REVIEW: ProvisioningException
-    POST_APPROVAL_SETUP --> ACTIVE: BankValidatedAndTerminalRequested
-    POST_APPROVAL_SETUP --> MANUAL_REVIEW: SetupException
-    REMEDIATION_REQUIRED --> KYB_IN_PROGRESS: RemediationSubmitted [KYB outstanding]
-    REMEDIATION_REQUIRED --> KYC_IN_PROGRESS: RemediationSubmitted [KYC outstanding]
-    REMEDIATION_REQUIRED --> REJECTED: RemediationExpired
-    REMEDIATION_REQUIRED --> REJECTED: RemediationDeclined
-    REJECTED --> [*]
-    ACTIVE --> [*]
+    [*] --> BAP_CREATE_PENDING: Partner submits PARTIAL boarding application
+    BAP_CREATE_PENDING --> ACQUIRER_IN_PROGRESS: Synchronous create returns BAP/MER IDs
+    ACQUIRER_IN_PROGRESS --> ACQUIRER_IN_PROGRESS: Hosted edits, signature, or acquirer status callback
+    ACQUIRER_IN_PROGRESS --> BAP_PARTIALLY_APPROVED: BAP native status PARTIAL_APPROVAL
+    BAP_PARTIALLY_APPROVED --> BAP_PARTIALLY_APPROVED: Additional location status/approval callback
+    BAP_PARTIALLY_APPROVED --> BAP_APPROVED: BAP native status APPROVED
+    ACQUIRER_IN_PROGRESS --> BAP_APPROVED: BAP native status APPROVED
+    BAP_APPROVED --> BAP_APPROVED: Per-location PFC readiness/retrieval continues
+    BAP_APPROVED --> [*]
 ```
 
-`KYB_FAILED` and `KYC_FAILED` represent recoverable provider failures or an outcome that may be retried under policy; a definitive adverse outcome is terminalized as `REJECTED` after the applicable decision/review path. `MANUAL_REVIEW` records the originating stage and permitted resume destination. A merchant may be asked for remediation more than once, but each request has its own immutable deadline and bounded attempt count. `ACTIVE` and `REJECTED` are terminal. Reopening requires a new journey with a relationship to the prior journey, not mutation of a terminal instance.
+The diagram is the internal parent orchestration view, not a replacement for the acquirer status machine. The platform does not know whether the merchant opened the hosted experience or signed the MPA until an acquirer callback reports its progress; keep that page and its data edits acquirer-owned. Store native `status`, `status_description`, `previous_status`, action type, and action ID without assuming a complete vendor enum. Unknown native values are retained and surfaced as `UNMAPPED`, never promoted to success. `IN_PROGRESS`, `PARTIAL_APPROVAL`, and `APPROVED` are known BAP status values. Human-readable descriptions indicating signature or review milestones are provider-controlled descriptions, not internal state names.
 
-## Event and action semantics
+Each child location has an independent projection:
 
-Every transition has a named event, guard, action, and persisted result. A state-entry action writes a notification command to the outbox for merchant-visible transitions; failure and remediation transitions also write `SendNotificationCommand` with a stable notification key, template identifier, locale, and opaque journey/application identifiers. The action does not call email/SMS providers inline. Notifications are best effort and independently retried; their failure does not roll back a successful business transition.
+```mermaid
+stateDiagram-v2
+    [*] --> MER_CREATED: Synchronous create response or verified add callback
+    MER_CREATED --> MER_IN_PROGRESS: Native MER status IN_PROGRESS
+    MER_IN_PROGRESS --> MER_IN_PROGRESS: Acquirer status/review update
+    MER_IN_PROGRESS --> MER_INACTIVE: Native MER status INACTIVE / removal callback
+    MER_IN_PROGRESS --> MER_ACTIVE: Native MER status ACTIVE with one or more PFC IDs
+    MER_ACTIVE --> CREDENTIALS_PENDING: Persist PFC references without secret values
+    CREDENTIALS_PENDING --> CREDENTIALS_AVAILABLE: Secure PFC retrieval and vault write succeed
+    CREDENTIALS_PENDING --> CREDENTIALS_PENDING: Retry/reconcile retrieval by MER/PFC IDs
+    CREDENTIALS_AVAILABLE --> [*]
+    MER_INACTIVE --> [*]
+```
 
-| Current state | Trigger | Guard / decision | Next state | Durable action |
-|---|---|---|---|---|
-| `SUBMITTED` | `BeginVerification` | Intake accepted and tenant matches | `KYB_IN_PROGRESS` | Emit `StartKYBVerificationCommand`; set vendor deadline |
-| `KYB_IN_PROGRESS` | `KYB_PASSED` | Matching journey, attempt and provider correlation | `KYC_IN_PROGRESS` | Emit `StartKYCVerificationCommand`; notify |
-| `KYB_IN_PROGRESS` / `KYC_IN_PROGRESS` | `*_FAILED` | Failure is retryable and retry budget remains | `KYB_FAILED` / `KYC_FAILED` | Schedule policy retry; notify on failure |
-| Verification state | `*_REMEDIATION_REQUESTED` | Evidence request is policy-authorized | `REMEDIATION_REQUIRED` | Persist requested evidence types/deadline; send notification |
-| Verification state | `*_MANUAL_REVIEW` | Provider or policy requires human adjudication | `MANUAL_REVIEW` | Create review task; notify staff |
-| `UNDERWRITING_IN_PROGRESS` | `UnderwritingApproved` | Decision is final and application revision matches | `MID_PROVISIONING` | Emit `ProvisionMIDCommand`; notify |
-| `UNDERWRITING_IN_PROGRESS` | `UnderwritingDeclined` | Decision is final | `REJECTED` | Record reason code, emit outcome event, notify |
-| `MID_PROVISIONING` | `MIDProvisioned` | Acquirer response matches request | `POST_APPROVAL_SETUP` | Emit `ValidateSettlementBankCommand` and `RequestTerminalCommand` |
-| `POST_APPROVAL_SETUP` | `BankValidatedAndTerminalRequested` | Required checks succeeded | `ACTIVE` | Emit `OnboardingActivated`; notify |
-| Any nonterminal | `VendorDeadlineExpired` | Deadline/version still current | `MANUAL_REVIEW` or stage failure | Record timeout, issue cancellation/compensation if supported, notify |
-| `REMEDIATION_REQUIRED` | `RemediationExpired` | Persisted deadline reached | `REJECTED` | Record expiry reason; emit outcome; notify |
+Native MER status and internal credential readiness are separate fields. A BAP approval callback does not activate every child automatically. A removed location is retained for audit as inactive; omission from a later callback snapshot is not a deletion signal. One MER can own multiple PFCs, including distinct payment credential types; track readiness independently for each `(MER ID, PFC ID)` pair. A location's platform readiness is derived from its native active status and the configured required PFC set, not from the parent BAP alone.
 
-Commands are requests, never assertions that the target operation succeeded. A command recipient emits a result event carrying the same `sagaId`, `correlationId`, command `idempotencyKey`, and causation identifier. Stale/duplicate responses are recorded as ignored or deduplicated and cannot regress a journey.
+## Create and hosted onboarding
 
-## ExtendedState contract
+The partner submits an application with `application_type=PARTIAL`, a partner-generated BAP `reference`, legal name, agreed pricing/software profile, primary-contact details, and one or more initial MER entries with stable partner references and DBA names. Optional company/owner data, location industry/website, payment preferences (card or ACH where configured), fulfillment address, and product requests are captured only when supplied and supported by the adapter profile. The adapter sends one synchronous acquirer create request and persists the BAP ID, every returned MER ID/reference, and provider timestamps before returning success to the caller. A retry uses the partner idempotency key/reference and must not create duplicate BAPs.
 
-Spring State Machine `ExtendedState` contains only serializable, versioned orchestration data:
+The create response includes the BAP ID, initial MER IDs, native BAP/MER statuses, and the acquirer-hosted launch URL. The URL is a bearer-capability: deliver only to the authorized merchant launch flow, use no-store responses, do not persist it beyond an explicitly bounded launch-session need, and never publish it to Kafka, logs, traces, analytics, or referrers. The acquirer-hosted page displays partner-supplied values and allows the merchant to edit them. A merchant may add or remove a location before completing the hosted process; the acquirer reports those changes through callbacks with the affected MER. Once the merchant completes the application and signs the MPA, the hosted experience does not permit further edits or location changes; subsequent changes are acquirer-governed corrections, not partner-side mutation.
 
-| Key | Type | Purpose |
+MPA signing and review remain acquirer-owned. The platform records the acquirer's status callback, including native status and description; it must not claim a signature or underwriting outcome that was not reported. Do not model KYB/KYC as separate platform states when this acquirer keeps them internal.
+
+## Callback processing and aggregation
+
+The webhook endpoint first validates the configured acquirer authentication/integrity mechanism at the trusted ingress/adapter boundary; the adapter profile documents the actual mechanism and key rotation. Reject unverifiable requests. Validate payload shape, BAP/MER relationship, supported action family, timestamp bounds where the provider supplies usable timestamps, and monotonic entity update rules. Persist the provider action ID as a unique idempotency key (scoped by provider and action type); when no action ID exists, use a keyed digest of the canonical verified payload plus entity/timestamp and retain a bounded replay window. Repeated deliveries return the same accepted outcome without repeating transitions. Reject altered replays, quarantine unknown action types/statuses for review, and alert. Do not trust callback URLs, references, or payload fields as authorization to expose another tenant's record.
+
+Callbacks are notifications, not a complete authoritative snapshot of every child. Apply the identified BAP/MER/action delta; preserve earlier child records and partner references. `BOARDING_APPLICATION_MERCHANT_ADDED` creates/links the new MER to the BAP; `BOARDING_APPLICATION_MERCHANT_REMOVED` marks that MER inactive and retains its history. BAP status actions update only the parent native-status projection and any explicitly supplied previous status. A merchant-status action updates only that MER and its PFC metadata. Stale callbacks are auditable and ignored for current state, not allowed to regress it.
+
+The aggregate summary includes total and active/inactive location counts, per-location native status, PFC readiness by credential type, and a distinct overall provisioning/readiness summary. Do not call a BAP “fully ready” merely because its native status is `APPROVED`; use an explicitly named aggregate such as `ALL_CONFIGURED_LOCATIONS_READY` only after every in-scope active MER has all configured required PFC credentials available. Location adds/removals before hosted completion update the aggregation set; an inactive child is excluded from active readiness counts but remains queryable.
+
+## State-machine events and actions
+
+| Trigger | Guard | Parent/child action |
 |---|---|---|
-| `schemaVersion` | integer | Migration/version of the serialized context |
-| `journeyId`, `tenantId`, `applicationId` | UUID/string | Stable opaque identifiers |
-| `applicationRevision` | integer | Prevents decisions against stale intake revisions |
-| `currentStage`, `originatingStage` | enum | Current activity and manual-review resume point |
-| `attemptsByStage` | map of stage to integer | Bounded retry policy |
-| `providerCorrelationByStage` | map of stage to string | Opaque provider request correlation only |
-| `deadlineByStage` | map of stage to UTC instant | Durable timeout scheduling |
-| `remediation` | object | Requested evidence codes, attempt number, expiry |
-| `decisionSummary` | object | Decision code, policy version, actor reference; no free-form sensitive data |
-| `lastEventId`, `lastEventType` | UUID/string | Transition provenance |
+| `CreateBAPRequested` | Authorized tenant; non-empty initial location set; idempotency key unused | Intake calls adapter synchronously outside the state transaction; persist response IDs and native statuses; return launch URL only to caller; emit ID-only `BoardingApplicationCreated` |
+| `BAPStatusCallbackAccepted` | Callback verified and action not already processed | Preserve native BAP status/description/previous status; update internal projection by adapter mapping; emit `AcquirerApplicationStatusObserved` |
+| `MERAddedCallbackAccepted` | Verified BAP relationship; new MER ID or idempotent replay | Create/link child; emit `MerchantLocationAdded` with opaque IDs/references only |
+| `MERRemovedCallbackAccepted` | Verified relationship; callback identifies the child | Mark child native status `INACTIVE`; record removal action; emit `MerchantLocationRemoved` |
+| `MERStatusCallbackAccepted` | Verified relationship and callback version is current | Update only that child's native status; store sanitized PFC metadata; emit `MerchantLocationStatusObserved` |
+| `PFCReady` | MER is known and active; PFC ID belongs to that MER | Queue a secure retrieval command containing MER/PFC IDs only |
+| `PFCSecretRetrieved` | Acquirer response matches requested MER/PFC IDs and validates | Write secret material to the approved secrets vault; persist vault reference and metadata; emit `PlatformConfigurationCredentialsAvailable` without secret material |
+| `PFCSecretRetrievalFailed` | Retry/reconciliation policy allows | Keep PFC pending; retry idempotently or raise an operator incident; never emit success |
 
-Do not store provider payloads, document bytes, PAN/SAD, access tokens, bank credentials, or unbounded error text in ExtendedState. Large/versioned data belongs to its owning service. Persist an explicit serializer and schema migration strategy; Java native serialization is prohibited.
+`AcquirerApplicationStatusObserved`, location lifecycle events, and PFC metadata events are facts committed with the projection. No state-machine action calls the provider or secrets vault while the PostgreSQL transaction is open; external effects use durable outbox commands/adapters and idempotent reconciliation.
 
-## Persistence and transaction configuration
+## ExtendedState and persistence
 
-PostgreSQL is the source of truth. Persist the state machine context and journey projection together with the inbox and outbox using the same datasource and transaction manager. Use optimistic locking (`@Version`) for the journey row and an inbox uniqueness constraint on `(consumer_name, event_id)`. On an optimistic-lock conflict, reload and re-evaluate the triggering event against the latest state; never blindly replay an old transition.
+ExtendedState is an allowlisted, versioned orchestration context: `schemaVersion`, opaque `journeyId`, tenant and partner application IDs, BAP ID, application reference, internal parent state, native BAP status/description code, callback action watermark, location-ID set, per-MER native status and last action/time, per-PFC ID/type/status/vault reference, and version/deadline metadata. Store free-form provider status descriptions in a separately access-controlled, bounded audit field if operationally necessary; never use them as metric labels. Do not store raw callback payloads, launch URLs, contact/owner/address data, bank account data, provider credentials, or PFC secret values in ExtendedState.
 
-```yaml
-spring:
-  datasource:
-    url: ${ONBOARDING_DB_URL}
-    username: ${ONBOARDING_DB_USERNAME}
-    password: ${ONBOARDING_DB_PASSWORD}
-  jpa:
-    open-in-view: false
-    hibernate:
-      ddl-auto: validate
-    properties:
-      hibernate:
-        jdbc:
-          time_zone: UTC
-        order_inserts: true
-        order_updates: true
-  flyway:
-    enabled: true
-    validate-on-migrate: true
-```
+PostgreSQL persists parent and child records with `@Version`, an inbox uniqueness constraint on provider/action ID, append-only transition/callback audit, timeout/reconciliation records, and outbox rows. A single transaction updates callback inbox, relevant parent/child projection, audit record, aggregate summary, and emitted outbox facts. The create call's database request record is committed before the provider call with idempotency reservation; the synchronous response is committed before returning. An ambiguous timeout is reconciled by partner reference/provider lookup before retry; it is not blindly re-created. Spring State Machine context uses a versioned JSON codec; Java native serialization is prohibited.
 
-The production schema is Flyway-managed; credentials come from the deployment secret manager. A state transition transaction performs: lock/version check; deduplicate inbox event; load and restore machine; evaluate guards/actions; save serialized context and projection; persist emitted outbox rows; mark inbox complete; commit. No Kafka or provider network call is made inside this transaction.
+## Failure, timeout, and recovery
 
-Minimum relational records:
+Configure HTTP timeouts, retry limits, and reconciliation schedules per acquirer API operation based on the provider contract; this guide defines no provider completion SLA or merchant remediation expiry. A create request with ambiguous transport outcome is reconciled by stable partner reference or provider lookup before another create. Webhook failures are acknowledged only after durable acceptance; use the provider's documented retry expectations, and expose an operational replay path. Outbox delivery is at least once with bounded exponential backoff; consumers deduplicate by event ID. A stale/duplicate callback does not regress the projection; a valid unknown status is stored and raised for adapter mapping rather than dropped.
 
-- `onboarding_journey(journey_id PK, tenant_id, application_id, state, state_version, application_revision, created_at, updated_at, deadline_at, terminal_at)`.
-- `state_machine_context(journey_id PK/FK, machine_id, schema_version, context_payload, updated_at)`; payload encrypted at rest and restricted to allowlisted fields.
-- `inbox_message(consumer_name, event_id, received_at, processed_at, outcome, PK(consumer_name,event_id))`.
-- `outbox_message(event_id PK, aggregate_id, topic, message_key, event_type, schema_version, payload, headers, created_at, available_at, published_at, attempt_count, status)` with an index on unpublished due rows.
-- `journey_transition(transition_id PK, journey_id, from_state, to_state, event_id, actor_ref, occurred_at)`; append-only with controlled access and no secrets/PII.
+PFC retrieval failure leaves credentials pending for retry/reconciliation. If a PFC is returned for the wrong MER/PFC, reject and raise a security incident. On vault failure, do not mark credentials available or publish an availability event. Credential rotation/retrieval never logs or exposes secret material in Kafka; incident and support paths use vault references and metadata only.
 
-## Durable timeout policy
+## Contract and operational invariants
 
-Vendor operations have a default **24-hour** deadline measured from command acceptance. Provider-specific shorter limits may be configured by operation; extensions require a recorded policy decision and must never exceed the global maximum without ARB approval. A deadline scheduler stores a durable timer record or scheduled command in PostgreSQL/outbox; an in-memory timer alone is insufficient. Every timer carries journey ID, expected state, and deadline generation so obsolete timers are harmless.
-
-On vendor timeout, mark the attempt timed out, request provider cancellation if supported, and transition to `MANUAL_REVIEW` for unresolved/ambiguous outcomes or the stage's retryable failure state when safe. Do not issue a duplicate external operation unless the provider's idempotency contract permits it. The merchant remediation expiry is **14 calendar days** from notification acceptance, in UTC; a retry/resubmission creates a new generation and deadline. At expiry, transition to `REJECTED` with `REMEDIATION_EXPIRED`.
-
-## Mermaid and contract maintenance
-
-The workflow diagram is normative at the business-state level. Transition additions/removals, event semantics, timer changes, or terminal-state changes require corresponding updates to this specification, `event-catalog.md`, and the orchestrator AsyncAPI contract in the same change.
+- Acquirer-native status and action values are stored separately from internal saga states and are never presented as equivalent enums.
+- The acquirer is authoritative for application completion, MPA signing, review, approval, MER activation, and PFC readiness; the platform is authoritative only for its receipt, projection, and secret-vault persistence.
+- Parent BAP and child MER progress are independent. Native BAP status `PARTIAL_APPROVAL` maps to the distinct internal projection `BAP_PARTIALLY_APPROVED`; neither it nor native parent `APPROVED` proves every PFC credential was retrieved.
+- The same MER may have multiple PFCs. Store no credential values in SQL outbox/inbox, Kafka payloads, DLQ records, logs, traces, audit text, or metrics.
+- Changes to adapter mappings, callback verification, status handling, or required-PFC aggregation are contract/ARB changes. Provider-specific formats remain behind versioned adapter configuration.

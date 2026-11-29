@@ -1,68 +1,52 @@
 asyncapi: 2.6.0
 info:
-  title: Settlement & Terminals Messaging
-  version: 1.0.0
-  description: Bank validation and terminal setup commands and normalized outcomes.
+  title: Merchant Location Setup Messaging
+  version: 2.0.0
+  description: >
+    Tracks non-sensitive per-location payment and product preference codes and
+    consumes sanitized MER lifecycle updates. No bank validation or direct
+    terminal provisioning is defined by this acquirer flow.
 defaultContentType: application/cloudevents+json
 channels:
-  acquirer.onboarding.settlement.commands.v1:
-    description: Orchestrator setup and cancellation intents.
+  acquirer.onboarding.orchestrator.events.v1:
+    description: Verified MER membership and native status observations.
     subscribe:
-      operationId: consumeSetupCommand
+      operationId: consumeMerchantLocationEvents
       message:
         oneOf:
-          - $ref: '#/components/messages/ValidateSettlementBank'
-          - $ref: '#/components/messages/RequestTerminal'
-          - $ref: '#/components/messages/CancelSetupOperation'
-  acquirer.onboarding.settlement.events.v1:
-    description: Committed bank validation and terminal request outcomes.
+          - $ref: '#/components/messages/MerchantLocationAdded'
+          - $ref: '#/components/messages/MerchantLocationRemoved'
+          - $ref: '#/components/messages/MerchantLocationStatusObserved'
+  acquirer.onboarding.location-setup.events.v1:
+    description: Non-sensitive preference code changes.
     publish:
-      operationId: publishSetupOutcome
+      operationId: publishLocationSetupProfileChanged
       message:
-        oneOf:
-          - $ref: '#/components/messages/SettlementBankValidated'
-          - $ref: '#/components/messages/SettlementBankValidationFailed'
-          - $ref: '#/components/messages/TerminalRequestAccepted'
-          - $ref: '#/components/messages/TerminalRequestFailed'
+        $ref: '#/components/messages/LocationSetupProfileChanged'
 components:
   messages:
-    ValidateSettlementBank:
-      name: ValidateSettlementBank
+    MerchantLocationAdded:
+      name: MerchantLocationAdded
       contentType: application/cloudevents+json
       payload:
-        $ref: '#/components/schemas/ValidateSettlementBank'
-    RequestTerminal:
-      name: RequestTerminal
+        $ref: '#/components/schemas/MerchantLocationChanged'
+    MerchantLocationRemoved:
+      name: MerchantLocationRemoved
       contentType: application/cloudevents+json
       payload:
-        $ref: '#/components/schemas/RequestTerminal'
-    CancelSetupOperation:
-      name: CancelSetupOperation
+        $ref: '#/components/schemas/MerchantLocationChanged'
+    MerchantLocationStatusObserved:
+      name: MerchantLocationStatusObserved
       contentType: application/cloudevents+json
       payload:
-        $ref: '#/components/schemas/CancelSetupOperation'
-    SettlementBankValidated:
-      name: SettlementBankValidated
+        $ref: '#/components/schemas/MerchantLocationStatusObserved'
+    LocationSetupProfileChanged:
+      name: LocationSetupProfileChanged
       contentType: application/cloudevents+json
       payload:
-        $ref: '#/components/schemas/BankOutcome'
-    SettlementBankValidationFailed:
-      name: SettlementBankValidationFailed
-      contentType: application/cloudevents+json
-      payload:
-        $ref: '#/components/schemas/BankOutcome'
-    TerminalRequestAccepted:
-      name: TerminalRequestAccepted
-      contentType: application/cloudevents+json
-      payload:
-        $ref: '#/components/schemas/TerminalOutcome'
-    TerminalRequestFailed:
-      name: TerminalRequestFailed
-      contentType: application/cloudevents+json
-      payload:
-        $ref: '#/components/schemas/TerminalOutcome'
+        $ref: '#/components/schemas/LocationSetupProfileChanged'
   schemas:
-    Envelope:
+    CloudEvent:
       type: object
       required: [specversion, id, source, type, time, datacontenttype, correlationid, sagaid, idempotencykey, tenantid, data]
       properties:
@@ -70,7 +54,7 @@ components:
           const: '1.0'
         id:
           type: string
-          format: uuid
+          minLength: 1
         source:
           type: string
           format: uri
@@ -85,7 +69,6 @@ components:
           type: string
         sagaid:
           type: string
-          format: uuid
         idempotencykey:
           type: string
         tenantid:
@@ -94,103 +77,64 @@ components:
           type: string
         data:
           type: object
-    ValidateSettlementBank:
+    MerchantLocationChanged:
       allOf:
-        - $ref: '#/components/schemas/Envelope'
+        - $ref: '#/components/schemas/CloudEvent'
         - type: object
           properties:
             data:
               type: object
-              required: [applicationId, settlementProfileId]
+              required: [bapId, merId, actionId, actionType]
               properties:
-                applicationId:
+                bapId:
                   type: string
-                  format: uuid
-                settlementProfileId:
+                merId:
                   type: string
-                  format: uuid
-                deadlineAt:
+                actionId:
                   type: string
-                  format: date-time
-    RequestTerminal:
+                actionType:
+                  type: string
+                  enum: [BOARDING_APPLICATION_MERCHANT_ADDED, BOARDING_APPLICATION_MERCHANT_REMOVED]
+    MerchantLocationStatusObserved:
       allOf:
-        - $ref: '#/components/schemas/Envelope'
+        - $ref: '#/components/schemas/CloudEvent'
         - type: object
           properties:
             data:
               type: object
-              required: [applicationId, merchantId, profileCode, quantity]
+              required: [bapId, merId, nativeStatus]
               properties:
-                applicationId:
+                bapId:
                   type: string
-                  format: uuid
-                merchantId:
+                merId:
                   type: string
-                  format: uuid
-                profileCode:
+                nativeStatus:
                   type: string
-                  pattern: '^[A-Z0-9_-]{1,40}$'
-                quantity:
+                platformConfigurationIds:
+                  type: array
+                  items:
+                    type: string
+    LocationSetupProfileChanged:
+      allOf:
+        - $ref: '#/components/schemas/CloudEvent'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [locationReference, profileVersion, paymentMethods]
+              properties:
+                locationReference:
+                  type: string
+                profileVersion:
                   type: integer
                   minimum: 1
-                  maximum: 1000
-    CancelSetupOperation:
-      allOf:
-        - $ref: '#/components/schemas/Envelope'
-        - type: object
-          properties:
-            data:
-              type: object
-              required: [operationId, reasonCode]
-              properties:
-                operationId:
-                  type: string
-                  format: uuid
-                reasonCode:
-                  type: string
-    BankOutcome:
-      allOf:
-        - $ref: '#/components/schemas/Envelope'
-        - type: object
-          properties:
-            data:
-              type: object
-              required: [applicationId, settlementProfileId, outcome]
-              properties:
-                applicationId:
-                  type: string
-                  format: uuid
-                settlementProfileId:
-                  type: string
-                  format: uuid
-                outcome:
-                  type: string
-                  enum: [VALIDATED, FAILED]
-                reasonCode:
-                  type: string
-                completedAt:
-                  type: string
-                  format: date-time
-    TerminalOutcome:
-      allOf:
-        - $ref: '#/components/schemas/Envelope'
-        - type: object
-          properties:
-            data:
-              type: object
-              required: [applicationId, requestId, outcome]
-              properties:
-                applicationId:
-                  type: string
-                  format: uuid
-                requestId:
-                  type: string
-                  format: uuid
-                outcome:
-                  type: string
-                  enum: [ACCEPTED, FAILED]
-                reasonCode:
-                  type: string
-                completedAt:
-                  type: string
-                  format: date-time
+                paymentMethods:
+                  type: array
+                  uniqueItems: true
+                  items:
+                    type: string
+                    enum: [CARD, ACH]
+                productCodes:
+                  type: array
+                  items:
+                    type: string

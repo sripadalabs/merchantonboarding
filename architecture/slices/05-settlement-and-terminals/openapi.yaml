@@ -1,81 +1,73 @@
 openapi: 3.1.0
 info:
-  title: Settlement & Terminals API
-  version: 1.0.0
-  summary: Read settlement validation and terminal setup status
+  title: Merchant Location Setup API
+  version: 2.0.0
+  summary: Manage non-sensitive per-location payment and product request preferences
+  description: >
+    Preferences inform the PARTIAL BAP request. The merchant may edit them in
+    the acquirer-hosted experience. This API does not validate bank accounts,
+    provision terminals, or retrieve payment credentials.
 security:
-  - OAuth2: [setup:read]
+  - OAuth2: [location-setup:read]
 paths:
-  /v1/settlement-profiles/{profileId}:
+  /v1/applications/{applicationId}/location-setups:
     parameters:
-      - name: profileId
+      - name: applicationId
         in: path
         required: true
         schema:
           type: string
           format: uuid
     get:
-      operationId: getSettlementProfile
-      summary: Read validation status without exposing bank account values
+      operationId: listLocationSetupProfiles
+      summary: Read partner-owned location setup preferences before acquirer handoff
       responses:
         '200':
-          description: Authorized masked settlement profile.
+          description: Non-sensitive setup codes and profile versions.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SettlementProfile'
+                $ref: '#/components/schemas/LocationSetupPage'
         '403':
           $ref: '#/components/responses/Problem'
         '404':
           $ref: '#/components/responses/Problem'
-  /v1/settlement-profiles/{profileId}/bank-validation:
-    post:
-      operationId: requestBankValidation
-      summary: Request revalidation of an authorized opaque settlement reference
+    put:
+      operationId: replaceLocationSetupProfile
+      summary: Replace a draft location's payment and product preferences
       security:
-        - OAuth2: [setup:write]
+        - OAuth2: [location-setup:write]
       parameters:
-        - name: profileId
-          in: path
+        - name: If-Match
+          in: header
           required: true
           schema:
             type: string
-            format: uuid
-        - $ref: '#/components/parameters/IdempotencyKey'
+            description: ETag for the current partner-owned setup profile.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LocationSetupProfileInput'
       responses:
-        '202':
-          description: Validation request durably accepted.
+        '200':
+          description: Updated partner preference profile.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OperationAccepted'
+                $ref: '#/components/schemas/LocationSetupProfile'
         '403':
           $ref: '#/components/responses/Problem'
         '404':
           $ref: '#/components/responses/Problem'
         '409':
-          $ref: '#/components/responses/Problem'
-  /v1/terminal-requests/{requestId}:
-    parameters:
-      - name: requestId
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-    get:
-      operationId: getTerminalRequest
-      summary: Read normalized terminal request status
-      responses:
-        '200':
-          description: Terminal request status without secrets or key material.
+          description: Profile is stale or already handed to acquirer-hosted flow.
           content:
-            application/json:
+            application/problem+json:
               schema:
-                $ref: '#/components/schemas/TerminalRequest'
-        '403':
-          $ref: '#/components/responses/Problem'
-        '404':
+                $ref: '#/components/schemas/Problem'
+        '422':
           $ref: '#/components/responses/Problem'
 components:
   securitySchemes:
@@ -85,17 +77,8 @@ components:
         clientCredentials:
           tokenUrl: /oauth2/token
           scopes:
-            setup:read: Read authorized settlement and terminal setup.
-            setup:write: Request authorized setup operations.
-  parameters:
-    IdempotencyKey:
-      name: Idempotency-Key
-      in: header
-      required: true
-      schema:
-        type: string
-        minLength: 16
-        maxLength: 128
+            location-setup:read: Read authorized draft location setup preferences.
+            location-setup:write: Update partner preferences before acquirer handoff.
   responses:
     Problem:
       description: RFC 7807 Problem Details.
@@ -104,63 +87,84 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
   schemas:
-    SettlementProfile:
+    LocationSetupProfileInput:
       type: object
       additionalProperties: false
-      required: [profileId, validationStatus, updatedAt]
+      required: [locationReference, paymentMethods]
       properties:
-        profileId:
+        locationReference:
           type: string
-          format: uuid
-        maskedAccountLabel:
-          type: [string, 'null']
+          minLength: 1
+          maxLength: 128
+        paymentMethods:
+          type: array
+          uniqueItems: true
+          minItems: 1
+          items:
+            type: string
+            enum: [CARD, ACH]
+        cardProcessing:
+          type: object
+          additionalProperties: false
+          properties:
+            customerPresentPercentage:
+              type: number
+              minimum: 0
+              maximum: 100
+            mailOrderTelephoneOrderPercentage:
+              type: number
+              minimum: 0
+              maximum: 100
+            customerNotPresentPercentage:
+              type: number
+              minimum: 0
+              maximum: 100
+        equipment:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/EquipmentRequest'
+    EquipmentRequest:
+      type: object
+      additionalProperties: false
+      required: [modelCode, paymentPurpose, quantity]
+      properties:
+        modelCode:
+          type: string
+          maxLength: 128
+        paymentPurpose:
+          type: string
           maxLength: 64
-          description: Optional masked label; never return a full account or routing number.
-        validationStatus:
-          type: string
-          enum: [NOT_REQUESTED, PENDING, VALIDATED, FAILED, MANUAL_REVIEW]
-        reasonCode:
-          type: [string, 'null']
-        updatedAt:
-          type: string
-          format: date-time
-    TerminalRequest:
-      type: object
-      additionalProperties: false
-      required: [requestId, merchantId, status, profileCode, updatedAt]
-      properties:
-        requestId:
-          type: string
-          format: uuid
-        merchantId:
-          type: string
-          format: uuid
-        status:
-          type: string
-          enum: [QUEUED, SUBMITTED, ACCEPTED, FAILED, AMBIGUOUS]
-        profileCode:
-          type: string
-          pattern: '^[A-Z0-9_-]{1,40}$'
         quantity:
           type: integer
           minimum: 1
           maximum: 1000
-        reasonCode:
-          type: [string, 'null']
-        updatedAt:
-          type: string
-          format: date-time
-    OperationAccepted:
+    LocationSetupProfile:
+      allOf:
+        - $ref: '#/components/schemas/LocationSetupProfileInput'
+        - type: object
+          required: [profileVersion, handoffState]
+          properties:
+            profileVersion:
+              type: integer
+              minimum: 1
+            handoffState:
+              type: string
+              enum: [PARTNER_EDITABLE, ACQUIRER_HOSTED]
+            merchantId:
+              type: [string, 'null']
+              maxLength: 128
+    LocationSetupPage:
       type: object
-      required: [operationId, status, correlationId]
+      additionalProperties: false
+      required: [items]
       properties:
-        operationId:
-          type: string
-          format: uuid
-        status:
-          const: ACCEPTED
-        correlationId:
-          type: string
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/LocationSetupProfile'
+        nextCursor:
+          type: [string, 'null']
     Problem:
       type: object
       required: [type, title, status]

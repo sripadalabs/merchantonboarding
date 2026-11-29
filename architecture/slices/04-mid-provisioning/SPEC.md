@@ -1,80 +1,85 @@
-# 04 — MID Provisioning
+# 04 — Platform Configuration & Credentials
 
 ## 1. C4 Component Diagram
 
 ```mermaid
 C4Component
-    title MID Provisioning - Components
-    Container_Boundary(provisioning, "MID Provisioning Service") {
-        Component(api, "Provisioning Status API", "Spring MVC", "Returns authorized status and safe operational actions")
-        Component(handler, "Provision MID Handler", "Kafka adapter", "Deduplicates approved provisioning commands")
-        Component(request, "Provisioning Request", "DDD aggregate", "Owns request lifecycle, acquirer correlation, and MID reference")
-        Component(adapter, "Acquirer Host Adapter", "Hexagonal adapter", "Maps commands and responses to host protocol")
-        Component(reconcile, "Reconciliation Worker", "Scheduled adapter", "Resolves ambiguous host acknowledgements without duplicate creation")
-        Component(outbox, "Inbox / Outbox", "Kafka + PostgreSQL", "Durable command handling and normalized outcome publication")
+    title Per-MER Platform Configuration - Components
+    Container_Boundary(provisioning, "Platform Configuration Service") {
+        Component(consumer, "PFC Retrieval Consumer", "Kafka adapter", "Accepts commands containing MER/PFC IDs only")
+        Component(request, "Platform Configuration Reference", "DDD aggregate", "Tracks one or more PFCs independently for each MER")
+        Component(adapter, "Acquirer PFC Adapter", "Hexagonal adapter", "Retrieves active configuration by MER and PFC ID")
+        Component(vault, "Credential Vault Adapter", "Secrets port", "Writes returned secret fields to approved vault")
+        Component(api, "Credential Retrieval API", "Spring MVC / OpenAPI 3.1", "Allows privileged backend retrieval with no-store response")
+        Component(outbox, "Inbox / Outbox", "Kafka + PostgreSQL", "Publishes readiness metadata and vault references only")
     }
-    ContainerDb(db, "Provisioning PostgreSQL", "PostgreSQL", "Requests, host references, inbox/outbox")
-    ContainerQueue(kafka, "Kafka Event Broker", "Apache Kafka", "Provision commands and provisioning outcomes")
-    System_Ext(host, "Core Acquirer Host", "Merchant identifier provisioning")
-    Rel(kafka, handler, "Delivers ProvisionMID")
-    Rel(handler, request, "Creates idempotent provisioning request")
-    Rel(request, adapter, "Submits approved request")
-    Rel(adapter, host, "Authenticated host protocol")
-    Rel(reconcile, adapter, "Queries status for ambiguous results")
-    Rel(request, db, "Persists request and outcome intent")
-    Rel(outbox, kafka, "Publishes MIDProvisioned or failure")
-    Rel(api, request, "Reads status and permitted exception actions")
+    ContainerDb(db, "PFC Metadata PostgreSQL", "PostgreSQL", "MER/PFC IDs, types, status and opaque vault references")
+    ContainerQueue(kafka, "Kafka Event Broker", "Apache Kafka", "ID-only PFC retrieval commands and result metadata")
+    System_Ext(acquirer, "Acquirer Platform Configuration API", "Reads PFC details using MER and PFC IDs")
+    System_Ext(vaultSystem, "Platform Secrets Vault", "Restricted credential storage")
+    Rel(kafka, consumer, "Delivers PFC retrieval intent")
+    Rel(consumer, request, "Validates MER/PFC relationship")
+    Rel(request, adapter, "Retrieves active PFC")
+    Rel(adapter, acquirer, "Authenticated HTTPS")
+    Rel(adapter, vault, "Passes secret material in memory only")
+    Rel(vault, vaultSystem, "Stores credential values")
+    Rel(vault, db, "Returns opaque vault reference")
+    Rel(request, db, "Persists per-PFC lifecycle")
+    Rel(outbox, kafka, "Publishes sanitized availability/failure event")
+    Rel(api, request, "Authorizes backend credential access")
 ```
 
 ## 2. Tech Stack & Runtime Isolation
 
-Java 21+, Spring Boot 3.x/Security, PostgreSQL/Flyway, Kafka, OpenAPI 3.1, AsyncAPI 2.6, OpenTelemetry, and React 18+ MID Provisioning MFE. The service has a dedicated database, Kafka identity, host network egress, secrets, and deployment lifecycle. Acquirer host connectivity is isolated in a protocol adapter with explicit connection pools, timeouts, circuit breakers, and reconciliation capability.
+Java 21+, Spring Boot 3.x/Security, PostgreSQL/Flyway, Kafka, OpenAPI 3.1, AsyncAPI 2.6, OpenTelemetry, and a React 18+ Credential Readiness MFE that displays metadata only. The PFC adapter has dedicated provider credentials, restricted egress, isolated workload identity, and a direct secrets-vault client. Credential values exist only transiently in the retrieval process and vault transport; they are excluded from normal application persistence, eventing, logs, traces, and browser delivery.
 
 ## 3. Domain Model & Spring State Machine Persistence Schema
 
-**Business responsibility:** submit approved merchant provisioning requests to the core acquirer, track host acknowledgement, safely reconcile ambiguous outcomes, and publish the authoritative MID reference/result.
+**Business responsibility:** after a verified MER-active callback exposes one or more PFC IDs, retrieve each platform configuration using the `(MER ID, PFC ID)` pair, validate the response relationship/status, securely persist secret material in the approved vault, and report readiness without leaking credentials.
 
-**Owned aggregates:** `ProvisioningRequest` (application/decision references, request version, status, stable host idempotency token); `AcquirerMerchantReference` (opaque internal merchant ID and host reference); `ProvisioningAttempt` (attempt, host correlation, submitted/acknowledged timestamps, normalized outcome). The acquirer host remains authoritative for host-side merchant records; this service owns integration lifecycle and mapping.
+**Owned aggregates:** `PlatformConfigurationReference` (MER ID, PFC ID, provider configuration type, credential type such as card/ACH where reported, native status, last retrieval attempt, secret-vault reference, retrieval state); `CredentialRetrievalAttempt` (opaque request/action ID, timestamps, bounded result code, vault write result). One MER may have multiple PFCs; each is independently ready or pending. A provider response for a different MER/PFC is rejected and escalated.
 
-**Published domain events:** `MIDProvisioned`, `ProvisioningFailed`, `ProvisioningException`. **Consumed orchestrator commands:** `ProvisionMID`, `CancelProvisioning`. Only a final approved decision can initiate provisioning; command includes decision ID, application revision, and correlation metadata.
+**Consumed command:** `RetrievePlatformConfigurationCredentials` with only MER/PFC IDs and correlation/idempotency metadata. **Published events:** `PlatformConfigurationCredentialsAvailable` with PFC metadata and opaque vault reference only, or bounded `PlatformConfigurationRetrievalFailed`. Never publish secret values, secret field names, partial secrets, API keys, or provider response bodies.
 
-**PCI-DSS scope classification:** out of CDE for merchant identity provisioning. No cardholder data or terminal cryptographic secrets are accepted. Merchant identifiers and host correlation values are restricted operational data and must be masked where required. Do not interpret a MID as a payment credential.
+The partner retrieves credentials through the authenticated backend `GET /v1/merchants/{merId}/platform-configurations/{pfcId}` only when native PFC/MER status and retrieval policy permit. Return secret material only to an authorized server-side payment integration, with `Cache-Control: no-store`; no browser, BFF cache, analytics, or ordinary application logs. Support multiple configured PFCs per MER. There is no separate platform MID creation step: the acquirer creates BAP/MER/PFC resources.
 
-Persistence uses optimistic versioning and inbox/outbox transactions. Host operations use a deterministic idempotency key when supported. If an acknowledgement is lost and the host cannot guarantee idempotency, query/reconcile by stable request reference before retrying; ambiguous state becomes an exception/manual operation, not a blind duplicate create.
+**PCI-DSS scope classification:** PFC credential values are high-impact payment secrets that may authorize payment processing. This service is isolated and must be treated as potentially in/connected-to CDE pending QSA/security confirmation. Store credentials only in the approved vault, use least-privilege retrieval policies and audited reads, and keep downstream processing boundary separate. No PAN/SAD/CVV/PIN/track data is handled here.
+
+Metadata and attempts use PostgreSQL optimistic versioning and inbox/outbox. Secret values are not persisted to service SQL. A vault secret version/reference may be persisted; apply rotation and expiry policy based on acquirer contract.
 
 ## 4. OpenAPI 3.1 & AsyncAPI 2.6 Contracts
 
-REST provides provisioning status, safe lookup by internal request/MID reference, and permissioned retry/reconciliation actions. Sensitive host payloads are not exposed. AsyncAPI documents consumed `ProvisionMID`/`CancelProvisioning` commands and published `MIDProvisioned`, `ProvisioningFailed`, and `ProvisioningException` events. Events carry opaque application/request references, outcome, and reason code; no host credentials or full host response.
+`openapi.yaml` defines readiness metadata reads and a privileged backend credential retrieval operation keyed by MER ID/PFC ID. The response schema is sanitized and secret fields have no examples; responses require `Cache-Control: no-store, private` and use tight client authorization. `asyncapi.yaml` consumes ID-only retrieval commands and publishes only PFC IDs, credential type/gateway metadata, retrieval state, and opaque vault reference. Credentials never cross Kafka.
 
 ## 5. Error Handling, Outbox Retry, & DLQ Strategy
 
-Validate final underwriting approval and revision before command acceptance. Distinguish deterministic host rejection, transient transport failure, and unknown acknowledgement. Retry transient requests only with host idempotency; query status first after ambiguous outcomes. Apply circuit breakers and bounded backoff; do not hold Kafka consumer threads or database transactions across host calls. Durable attempt and outbox state allow recovery. Bad commands or incompatible schemas go to DLQ, alert operations, and require audited replay. Provisioning timeout routes an exception to the orchestrator/manual review path.
+Do not retrieve until the MER is natively active and the acquirer has supplied the PFC ID. Handle provider timeout as an ambiguous read and safely retry retrieval by the same MER/PFC pair; use configured limits and backoff. Validate response MER ID, PFC ID, active status, and expected response schema before vault write. A vault failure leaves state pending and emits no availability event. A wrong-resource response is a security incident. Persist retrieval metadata and outbox event atomically after vault write; duplicate commands are idempotent. DLQ contains only IDs and bounded errors, never response bodies or credentials.
 
 ## 6. Security, RBAC, & PCI/PII Scope
 
-Use mutually authenticated service-to-host connections or approved equivalent, dedicated secret-manager credentials, egress allowlists, and rotation. Authorize staff status/retry/reconcile actions by role and assignment; audit all host mutations. Mask identifiers in logs; never log host request/response bodies, credentials, PAN/SAD, terminal keys, or sensitive account fields. Restrict host reference access and encrypt stored records/backups. This slice is not permitted to provision or store cardholder data.
+Use backend service credentials only, workload identity, mTLS or configured provider auth, egress allowlists, and vault-native encryption/key rotation. Separate vault read permission from status-read roles; no merchant browser/staff UI may read credential material. Enforce tenant and MER/PFC ownership on every retrieval. Add immutable, secret-safe audit records for who/which workload retrieved a vault reference and when. Credential values must not enter logs, traces, database rows, Kafka, DLQ, support tickets or screenshots. This boundary's PCI scope is formally approved by the security/QSA owner before production.
 
 ## 7. OpenTelemetry Spans, Metrics, & Alerts
 
-Trace command acceptance, host request (with no payload), acknowledgement, reconciliation, and event publication; correlate by opaque request reference. Metrics include provision volume/outcomes, host latency/timeouts, unknown acknowledgements, retry/reconciliation age, host circuit state, outbox lag, and DLQ count. Use bounded outcome/reason labels only. Page on host unavailability, growing ambiguous queue, duplicate-risk detection, SLA-age breach, and event-delivery backlog.
+Instrument retrieval request, response validation, vault write/read, and event publishing with redacted span attributes. Metrics include retrieval attempts/outcomes, PFCs pending/available by bounded credential type, provider latency/timeouts, schema mismatch, wrong-resource response, vault failure, rotation age, outbox age and DLQ. Never tag by MER/PFC IDs or secret/vault values. Page on vault unavailability, mismatched response identifiers, unauthorized access, secret leakage indicators, and PFCs pending beyond configured provider policy.
 
 ## 8. Non-Functional Requirements (Latency, SLA, Concurrency)
 
-Status API p95 <= 300 ms and command durable acceptance p95 <= 500 ms. Host completion is asynchronous and measured against a negotiated acquirer SLA; the workflow default vendor deadline is 24 hours. Enforce host concurrency and per-tenant throttles, bounded reconciliation work, and durable at-least-once messaging. API availability objective is 99.9%; host-dependent completion is reported separately. Recovery must reconcile in-flight operations before accepting unsafe retries.
+Metadata reads target p95 <= 300 ms. Credential retrieval is an authenticated backend operation whose latency is bounded by the acquirer API and vault; use configurable timeouts, limited concurrency, circuit breaking and safe retries. Never return credentials before a successful vault write and verified PFC association. Availability target for metadata API is 99.9%; credential retrieval SLO is tracked separately. Support multiple PFCs and independent location progress; do not make BAP approval wait for credential retrieval unless required by explicit partner readiness policy.
 
 ## 9. Hexagonal Package Layout & Coding Agent Guardrails
 
 ```text
-com.acquirer.onboarding.provisioning
-  domain/request/                # ProvisioningRequest, attempt, MID reference
-  application/port/in/           # Provision, query, retry, reconcile use cases
-  application/port/out/          # Repository, host, outbox, clock ports
-  adapter/in/kafka/              # Provisioning command consumer
-  adapter/in/web/                # Status and authorized operations API
-  adapter/out/acquirer/          # Core host protocol adapter
-  adapter/out/persistence/       # JPA, inbox/outbox, migrations
-  adapter/out/scheduler/         # Durable reconciliation worker
+com.acquirer.onboarding.platformconfiguration
+  domain/pfc/                    # PFC metadata and retrieval state
+  application/port/in/            # Retrieve, query and authorize use cases
+  application/port/out/           # PFC repository, acquirer, vault, outbox ports
+  adapter/in/kafka/               # ID-only retrieval consumer
+  adapter/in/web/                 # Privileged backend retrieval API
+  adapter/out/acquirer/           # Versioned PFC response adapter
+  adapter/out/vault/               # Secrets manager integration
+  adapter/out/persistence/        # Metadata/inbox/outbox only
   configuration/
 ```
 
-Never retry an ambiguous create without idempotency or a host status query. Do not store card data or host secrets, call the host inside a transaction, or claim success before host confirmation. Preserve the final underwriting decision reference and audit all operator intervention. Contract tests cover duplicate commands, lost acknowledgements, replay, and schema evolution.
+Never put credentials in Kafka, SQL, logs, traces, audit text, browser state, or DLQs. Do not fetch before native MER/PFC readiness, skip MER/PFC response matching, or mark ready before vault commit. Keep per-location multiple PFC lifecycle independent. Preserve the acquirer adapter boundary and security/QSA scope decision.
