@@ -1,0 +1,238 @@
+openapi: 3.1.0
+info:
+  title: KYB/KYC Compliance API
+  version: 1.0.0
+  summary: Read verification cases and submit remediation evidence references
+security:
+  - OAuth2: [compliance:read]
+paths:
+  /v1/cases/{caseId}:
+    parameters:
+      - name: caseId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getVerificationCase
+      summary: Read an authorized, normalized verification case
+      responses:
+        '200':
+          description: Verification case projection without raw provider data.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerificationCase'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+  /v1/cases/{caseId}/evidence:
+    post:
+      operationId: submitRemediationEvidence
+      summary: Attach authorized opaque evidence references to a remediation case
+      security:
+        - OAuth2: [compliance:evidence:write]
+      parameters:
+        - name: caseId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EvidenceSubmission'
+      responses:
+        '202':
+          description: Evidence references accepted for validation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvidenceAccepted'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          description: Case is not awaiting remediation or is stale.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /v1/cases/{caseId}/reviews:
+    post:
+      operationId: recordComplianceReview
+      summary: Record authorized compliance adjudication
+      security:
+        - OAuth2: [compliance:review]
+      parameters:
+        - name: caseId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [decision, reasonCode, expectedVersion]
+              properties:
+                decision:
+                  type: string
+                  enum: [PASS, FAIL, REQUEST_REMEDIATION, ESCALATE]
+                reasonCode:
+                  type: string
+                  pattern: '^[A-Z0-9_]{2,64}$'
+                expectedVersion:
+                  type: integer
+                  minimum: 0
+      responses:
+        '202':
+          description: Review decision accepted and event will be emitted after commit.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewAccepted'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+components:
+  securitySchemes:
+    OAuth2:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: /oauth2/token
+          scopes:
+            compliance:read: Read authorized compliance cases.
+            compliance:evidence:write: Submit evidence for authorized remediation.
+            compliance:review: Record compliance review decisions.
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
+  responses:
+    Problem:
+      description: RFC 7807 Problem Details.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+  schemas:
+    VerificationCase:
+      type: object
+      additionalProperties: false
+      required: [caseId, applicationId, stage, status, attempt, policyVersion, updatedAt]
+      properties:
+        caseId:
+          type: string
+          format: uuid
+        applicationId:
+          type: string
+          format: uuid
+        stage:
+          type: string
+          enum: [KYB, KYC]
+        status:
+          type: string
+          enum: [REQUESTED, IN_PROGRESS, PASSED, FAILED, REMEDIATION_REQUIRED, MANUAL_REVIEW, CLOSED]
+        attempt:
+          type: integer
+          minimum: 0
+        policyVersion:
+          type: string
+        reasonCodes:
+          type: array
+          items:
+            type: string
+        dueAt:
+          type: [string, 'null']
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    EvidenceSubmission:
+      type: object
+      additionalProperties: false
+      required: [expectedVersion, evidence]
+      properties:
+        expectedVersion:
+          type: integer
+        evidence:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            type: object
+            additionalProperties: false
+            required: [evidenceCode, evidenceReference]
+            properties:
+              evidenceCode:
+                type: string
+                pattern: '^[A-Z0-9_]{2,64}$'
+              evidenceReference:
+                type: string
+                description: Opaque encrypted Blob Store reference.
+    EvidenceAccepted:
+      type: object
+      required: [caseId, status, acceptedAt]
+      properties:
+        caseId:
+          type: string
+          format: uuid
+        status:
+          const: RECEIVED
+        acceptedAt:
+          type: string
+          format: date-time
+    ReviewAccepted:
+      type: object
+      required: [caseId, status, correlationId]
+      properties:
+        caseId:
+          type: string
+          format: uuid
+        status:
+          const: ACCEPTED
+        correlationId:
+          type: string
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
+        correlationId:
+          type: string

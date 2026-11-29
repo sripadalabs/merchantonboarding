@@ -1,0 +1,159 @@
+asyncapi: 2.6.0
+info:
+  title: Merchant Intake Messaging
+  version: 1.0.0
+  description: Intake command handling and immutable application lifecycle events.
+defaultContentType: application/cloudevents+json
+channels:
+  acquirer.onboarding.intake.commands.v1:
+    description: Commands directed to the merchant intake bounded context.
+    subscribe:
+      operationId: consumeIntakeCommand
+      message:
+        oneOf:
+          - $ref: '#/components/messages/RequestApplicationAmendment'
+          - $ref: '#/components/messages/RequestRemediation'
+  acquirer.onboarding.intake.events.v1:
+    description: Immutable facts emitted after intake database commit.
+    publish:
+      operationId: publishIntakeEvent
+      message:
+        oneOf:
+          - $ref: '#/components/messages/ApplicationSubmitted'
+          - $ref: '#/components/messages/ApplicationAmended'
+components:
+  messages:
+    RequestApplicationAmendment:
+      name: RequestApplicationAmendment
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/RequestApplicationAmendment'
+    RequestRemediation:
+      name: RequestRemediation
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/RequestRemediation'
+    ApplicationSubmitted:
+      name: ApplicationSubmitted
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/ApplicationSubmitted'
+    ApplicationAmended:
+      name: ApplicationAmended
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/ApplicationAmended'
+  schemas:
+    Envelope:
+      type: object
+      required: [specversion, id, source, type, time, datacontenttype, correlationid, sagaid, idempotencykey, tenantid, data]
+      properties:
+        specversion:
+          const: '1.0'
+        id:
+          type: string
+          format: uuid
+        source:
+          type: string
+          format: uri
+        type:
+          type: string
+        time:
+          type: string
+          format: date-time
+        datacontenttype:
+          const: application/json
+        correlationid:
+          type: string
+        sagaid:
+          type: string
+          format: uuid
+        idempotencykey:
+          type: string
+        tenantid:
+          type: string
+        causationid:
+          type: string
+        data:
+          type: object
+    RequestApplicationAmendment:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            type:
+              const: com.acquirer.onboarding.intake.request-amendment.v1
+            data:
+              type: object
+              required: [applicationId, reasonCode]
+              properties:
+                applicationId:
+                  type: string
+                  format: uuid
+                reasonCode:
+                  type: string
+    RequestRemediation:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            type:
+              const: com.acquirer.onboarding.intake.request-remediation.v1
+            data:
+              type: object
+              required: [applicationId, evidenceCodes, dueAt]
+              properties:
+                applicationId:
+                  type: string
+                  format: uuid
+                evidenceCodes:
+                  type: array
+                  uniqueItems: true
+                  items:
+                    type: string
+                dueAt:
+                  type: string
+                  format: date-time
+    ApplicationSubmitted:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            type:
+              const: com.acquirer.onboarding.intake.application-submitted.v1
+            data:
+              type: object
+              required: [applicationId, applicationRevision, submittedAt]
+              properties:
+                applicationId:
+                  type: string
+                  format: uuid
+                applicationRevision:
+                  type: integer
+                  minimum: 1
+                submittedAt:
+                  type: string
+                  format: date-time
+                evidenceReferenceIds:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+    ApplicationAmended:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            type:
+              const: com.acquirer.onboarding.intake.application-amended.v1
+            data:
+              type: object
+              required: [applicationId, previousRevision, revision]
+              properties:
+                applicationId:
+                  type: string
+                  format: uuid
+                previousRevision:
+                  type: integer
+                revision:
+                  type: integer

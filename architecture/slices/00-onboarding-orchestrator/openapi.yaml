@@ -1,0 +1,354 @@
+openapi: 3.1.0
+info:
+  title: Onboarding Orchestrator API
+  version: 1.0.0
+  summary: Durable onboarding journey coordination and status
+  description: >
+    Provides authorized journey submission, status, timeline, and review actions.
+    Long-running work is accepted durably and completed asynchronously.
+tags:
+  - name: Journeys
+  - name: Reviews
+paths:
+  /v1/journeys:
+    post:
+      operationId: createJourney
+      summary: Start an onboarding journey for an accepted application
+      security:
+        - OAuth2: [journey:write]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateJourneyRequest'
+      responses:
+        '202':
+          description: Journey durably accepted; processing continues asynchronously.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JourneyAccepted'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '409':
+          description: Idempotency key conflict or journey already exists.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+  /v1/journeys/{journeyId}:
+    get:
+      operationId: getJourney
+      summary: Get the current authorized journey projection
+      security:
+        - OAuth2: [journey:read]
+      parameters:
+        - $ref: '#/components/parameters/JourneyId'
+      responses:
+        '200':
+          description: Current journey projection.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Journey'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+  /v1/journeys/{journeyId}/transitions:
+    get:
+      operationId: listJourneyTransitions
+      summary: List a paginated, redacted transition history
+      security:
+        - OAuth2: [journey:read]
+      parameters:
+        - $ref: '#/components/parameters/JourneyId'
+        - name: cursor
+          in: query
+          schema:
+            type: string
+            maxLength: 256
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        '200':
+          description: Ordered transition page.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransitionPage'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+  /v1/journeys/{journeyId}/reviews:
+    post:
+      operationId: decideManualReview
+      summary: Record an authorized manual-review decision
+      security:
+        - OAuth2: [journey:review]
+      parameters:
+        - $ref: '#/components/parameters/JourneyId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewDecisionRequest'
+      responses:
+        '202':
+          description: Decision durably accepted for transition processing.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JourneyAccepted'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          description: Journey is not awaiting a review or decision is stale.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+components:
+  securitySchemes:
+    OAuth2:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: /oauth2/token
+          scopes:
+            journey:read: Read journeys in the authorized tenant or assignment.
+            journey:write: Submit an accepted application to the journey.
+            journey:review: Record an authorized underwriting or operations review.
+  parameters:
+    JourneyId:
+      name: journeyId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
+    CorrelationId:
+      name: X-Correlation-Id
+      in: header
+      required: false
+      schema:
+        type: string
+        maxLength: 128
+  responses:
+    Problem:
+      description: RFC 7807 Problem Details response.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+  schemas:
+    CreateJourneyRequest:
+      type: object
+      additionalProperties: false
+      required: [applicationId, applicationRevision]
+      properties:
+        applicationId:
+          type: string
+          format: uuid
+        applicationRevision:
+          type: integer
+          minimum: 1
+    JourneyAccepted:
+      type: object
+      additionalProperties: false
+      required: [journeyId, applicationId, state, acceptedAt, correlationId]
+      properties:
+        journeyId:
+          type: string
+          format: uuid
+        applicationId:
+          type: string
+          format: uuid
+        state:
+          $ref: '#/components/schemas/JourneyState'
+        acceptedAt:
+          type: string
+          format: date-time
+        correlationId:
+          type: string
+    Journey:
+      type: object
+      additionalProperties: false
+      required: [journeyId, applicationId, state, stateVersion, createdAt, updatedAt]
+      properties:
+        journeyId:
+          type: string
+          format: uuid
+        applicationId:
+          type: string
+          format: uuid
+        state:
+          $ref: '#/components/schemas/JourneyState'
+        stateVersion:
+          type: integer
+          minimum: 0
+        currentStage:
+          type: string
+          enum: [INTAKE, KYB, KYC, UNDERWRITING, MID_PROVISIONING, POST_APPROVAL_SETUP]
+        deadlineAt:
+          type: [string, 'null']
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        terminalOutcome:
+          type: [string, 'null']
+          enum: [ACTIVE, REJECTED, null]
+    JourneyState:
+      type: string
+      enum:
+        - SUBMITTED
+        - KYB_IN_PROGRESS
+        - KYB_FAILED
+        - KYC_IN_PROGRESS
+        - KYC_FAILED
+        - MANUAL_REVIEW
+        - UNDERWRITING_IN_PROGRESS
+        - MID_PROVISIONING
+        - POST_APPROVAL_SETUP
+        - REMEDIATION_REQUIRED
+        - ACTIVE
+        - REJECTED
+    ReviewDecisionRequest:
+      type: object
+      additionalProperties: false
+      required: [decision, reasonCode, expectedStateVersion]
+      properties:
+        decision:
+          type: string
+          enum: [APPROVE, REJECT, REQUEST_REMEDIATION, RESUME_KYB, RESUME_KYC]
+        reasonCode:
+          type: string
+          pattern: '^[A-Z0-9_]{2,64}$'
+        expectedStateVersion:
+          type: integer
+          minimum: 0
+        remediationEvidenceCodes:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            pattern: '^[A-Z0-9_]{2,64}$'
+          maxItems: 20
+    Transition:
+      type: object
+      additionalProperties: false
+      required: [transitionId, fromState, toState, eventType, occurredAt]
+      properties:
+        transitionId:
+          type: string
+          format: uuid
+        fromState:
+          type: [string, 'null']
+        toState:
+          $ref: '#/components/schemas/JourneyState'
+        eventType:
+          type: string
+        reasonCode:
+          type: [string, 'null']
+        actorType:
+          type: string
+          enum: [SYSTEM, MERCHANT, UNDERWRITER, OPERATIONS]
+        occurredAt:
+          type: string
+          format: date-time
+    TransitionPage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Transition'
+        nextCursor:
+          type: [string, 'null']
+    Problem:
+      type: object
+      description: RFC 7807 Problem Details with stable platform extensions.
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
+        correlationId:
+          type: string
+        errors:
+          type: array
+          items:
+            type: object
+            required: [code, message]
+            properties:
+              field:
+                type: string
+              code:
+                type: string
+              message:
+                type: string

@@ -1,0 +1,182 @@
+openapi: 3.1.0
+info:
+  title: Settlement & Terminals API
+  version: 1.0.0
+  summary: Read settlement validation and terminal setup status
+security:
+  - OAuth2: [setup:read]
+paths:
+  /v1/settlement-profiles/{profileId}:
+    parameters:
+      - name: profileId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getSettlementProfile
+      summary: Read validation status without exposing bank account values
+      responses:
+        '200':
+          description: Authorized masked settlement profile.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettlementProfile'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+  /v1/settlement-profiles/{profileId}/bank-validation:
+    post:
+      operationId: requestBankValidation
+      summary: Request revalidation of an authorized opaque settlement reference
+      security:
+        - OAuth2: [setup:write]
+      parameters:
+        - name: profileId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: Validation request durably accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationAccepted'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+  /v1/terminal-requests/{requestId}:
+    parameters:
+      - name: requestId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getTerminalRequest
+      summary: Read normalized terminal request status
+      responses:
+        '200':
+          description: Terminal request status without secrets or key material.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TerminalRequest'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+components:
+  securitySchemes:
+    OAuth2:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: /oauth2/token
+          scopes:
+            setup:read: Read authorized settlement and terminal setup.
+            setup:write: Request authorized setup operations.
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
+  responses:
+    Problem:
+      description: RFC 7807 Problem Details.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+  schemas:
+    SettlementProfile:
+      type: object
+      additionalProperties: false
+      required: [profileId, validationStatus, updatedAt]
+      properties:
+        profileId:
+          type: string
+          format: uuid
+        maskedAccountLabel:
+          type: [string, 'null']
+          maxLength: 64
+          description: Optional masked label; never return a full account or routing number.
+        validationStatus:
+          type: string
+          enum: [NOT_REQUESTED, PENDING, VALIDATED, FAILED, MANUAL_REVIEW]
+        reasonCode:
+          type: [string, 'null']
+        updatedAt:
+          type: string
+          format: date-time
+    TerminalRequest:
+      type: object
+      additionalProperties: false
+      required: [requestId, merchantId, status, profileCode, updatedAt]
+      properties:
+        requestId:
+          type: string
+          format: uuid
+        merchantId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [QUEUED, SUBMITTED, ACCEPTED, FAILED, AMBIGUOUS]
+        profileCode:
+          type: string
+          pattern: '^[A-Z0-9_-]{1,40}$'
+        quantity:
+          type: integer
+          minimum: 1
+          maximum: 1000
+        reasonCode:
+          type: [string, 'null']
+        updatedAt:
+          type: string
+          format: date-time
+    OperationAccepted:
+      type: object
+      required: [operationId, status, correlationId]
+      properties:
+        operationId:
+          type: string
+          format: uuid
+        status:
+          const: ACCEPTED
+        correlationId:
+          type: string
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
+        correlationId:
+          type: string
