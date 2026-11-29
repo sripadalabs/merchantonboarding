@@ -1,0 +1,158 @@
+openapi: 3.1.0
+info:
+  title: MID Provisioning API
+  version: 1.0.0
+  summary: Read and safely reconcile acquirer provisioning requests
+security:
+  - OAuth2: [provisioning:read]
+paths:
+  /v1/provisioning-requests/{requestId}:
+    parameters:
+      - name: requestId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getProvisioningRequest
+      summary: Read an authorized provisioning request status
+      responses:
+        '200':
+          description: Safe, normalized provisioning request projection.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProvisioningRequest'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+  /v1/provisioning-requests/{requestId}/reconciliation:
+    post:
+      operationId: reconcileProvisioningRequest
+      summary: Request an audited host-status reconciliation for an ambiguous result
+      security:
+        - OAuth2: [provisioning:reconcile]
+      parameters:
+        - name: requestId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reasonCode]
+              properties:
+                reasonCode:
+                  type: string
+                  pattern: '^[A-Z0-9_]{2,64}$'
+      responses:
+        '202':
+          description: Reconciliation request durably accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReconciliationAccepted'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          description: Request is not in an ambiguous state.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+components:
+  securitySchemes:
+    OAuth2:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: /oauth2/token
+          scopes:
+            provisioning:read: Read authorized provisioning status.
+            provisioning:reconcile: Request an audited reconciliation operation.
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
+  responses:
+    Problem:
+      description: RFC 7807 Problem Details.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+  schemas:
+    ProvisioningRequest:
+      type: object
+      additionalProperties: false
+      required: [requestId, applicationId, status, attempt, createdAt, updatedAt]
+      properties:
+        requestId:
+          type: string
+          format: uuid
+        applicationId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [ACCEPTED, SUBMITTED, PROVISIONED, FAILED, AMBIGUOUS, MANUAL_REVIEW]
+        attempt:
+          type: integer
+          minimum: 1
+        merchantId:
+          type: [string, 'null']
+          format: uuid
+        reasonCode:
+          type: [string, 'null']
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    ReconciliationAccepted:
+      type: object
+      required: [requestId, status, correlationId]
+      properties:
+        requestId:
+          type: string
+          format: uuid
+        status:
+          const: RECONCILIATION_QUEUED
+        correlationId:
+          type: string
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
+        correlationId:
+          type: string

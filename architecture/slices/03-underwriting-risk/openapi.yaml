@@ -1,0 +1,237 @@
+openapi: 3.1.0
+info:
+  title: Underwriting & Risk API
+  version: 1.0.0
+  summary: Authorized risk assessment and underwriting review
+security:
+  - OAuth2: [underwriting:read]
+paths:
+  /v1/applications/{applicationId}/assessments:
+    parameters:
+      - name: applicationId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: requestAssessment
+      summary: Request an assessment for a submitted application revision
+      security:
+        - OAuth2: [underwriting:assess]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [applicationRevision]
+              properties:
+                applicationRevision:
+                  type: integer
+                  minimum: 1
+      responses:
+        '202':
+          description: Assessment request durably accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssessmentAccepted'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+  /v1/assessments/{assessmentId}:
+    parameters:
+      - name: assessmentId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getAssessment
+      summary: Read assessment status and approved explanation codes
+      responses:
+        '200':
+          description: Assessment projection; no raw bureau report is returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Assessment'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+  /v1/assessments/{assessmentId}/decision:
+    post:
+      operationId: recordUnderwritingDecision
+      summary: Submit an authorized human decision for a manual-review assessment
+      security:
+        - OAuth2: [underwriting:decide]
+      parameters:
+        - name: assessmentId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecisionRequest'
+      responses:
+        '202':
+          description: Decision durably accepted for publication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DecisionAccepted'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          description: Assessment is stale or no longer awaits a decision.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+components:
+  securitySchemes:
+    OAuth2:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: /oauth2/token
+          scopes:
+            underwriting:read: Read assigned underwriting assessments.
+            underwriting:assess: Request an assessment for an authorized application.
+            underwriting:decide: Record a manual underwriting decision.
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
+  responses:
+    Problem:
+      description: RFC 7807 Problem Details.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+  schemas:
+    AssessmentAccepted:
+      type: object
+      required: [assessmentId, applicationId, status, acceptedAt]
+      properties:
+        assessmentId:
+          type: string
+          format: uuid
+        applicationId:
+          type: string
+          format: uuid
+        status:
+          const: ACCEPTED
+        acceptedAt:
+          type: string
+          format: date-time
+    Assessment:
+      type: object
+      additionalProperties: false
+      required: [assessmentId, applicationId, applicationRevision, status, policyVersion, version]
+      properties:
+        assessmentId:
+          type: string
+          format: uuid
+        applicationId:
+          type: string
+          format: uuid
+        applicationRevision:
+          type: integer
+        status:
+          type: string
+          enum: [ACCEPTED, IN_PROGRESS, APPROVED, DECLINED, MANUAL_REVIEW, FAILED]
+        decision:
+          type: [string, 'null']
+          enum: [APPROVED, DECLINED, MANUAL_REVIEW, null]
+        reasonCodes:
+          type: array
+          items:
+            type: string
+            pattern: '^[A-Z0-9_]{2,64}$'
+        policyVersion:
+          type: string
+        version:
+          type: integer
+          minimum: 0
+        decidedAt:
+          type: [string, 'null']
+          format: date-time
+    DecisionRequest:
+      type: object
+      additionalProperties: false
+      required: [decision, reasonCodes, expectedVersion]
+      properties:
+        decision:
+          type: string
+          enum: [APPROVE, DECLINE, REQUEST_REMEDIATION]
+        reasonCodes:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            type: string
+            pattern: '^[A-Z0-9_]{2,64}$'
+        expectedVersion:
+          type: integer
+          minimum: 0
+        reviewerNote:
+          type: string
+          maxLength: 1000
+          description: Restricted PII-aware note, excluded from events and telemetry.
+    DecisionAccepted:
+      type: object
+      required: [assessmentId, decisionId, status, correlationId]
+      properties:
+        assessmentId:
+          type: string
+          format: uuid
+        decisionId:
+          type: string
+          format: uuid
+        status:
+          const: ACCEPTED
+        correlationId:
+          type: string
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
+        correlationId:
+          type: string

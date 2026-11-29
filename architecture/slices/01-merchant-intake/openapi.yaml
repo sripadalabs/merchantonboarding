@@ -1,0 +1,378 @@
+openapi: 3.1.0
+info:
+  title: Merchant Intake API
+  version: 1.0.0
+  summary: Create, update, and submit merchant applications
+tags:
+  - name: Applications
+security:
+  - OAuth2: [application:write]
+paths:
+  /v1/applications:
+    post:
+      operationId: createApplication
+      summary: Create a tenant-scoped application draft
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateApplicationRequest'
+      responses:
+        '201':
+          description: Draft created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Application'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+    get:
+      operationId: listApplications
+      summary: List applications visible to the authenticated subject
+      parameters:
+        - name: cursor
+          in: query
+          schema:
+            type: string
+            maxLength: 256
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 25
+      responses:
+        '200':
+          description: Page of authorized applications.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationPage'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+  /v1/applications/{applicationId}:
+    parameters:
+      - $ref: '#/components/parameters/ApplicationId'
+    get:
+      operationId: getApplication
+      summary: Read an authorized application with sensitive values redacted by policy
+      responses:
+        '200':
+          description: Application projection.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Application'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+    put:
+      operationId: updateApplicationDraft
+      summary: Update a draft using optimistic revision checking
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+            description: ETag for the current draft revision.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateApplicationRequest'
+      responses:
+        '200':
+          description: Draft updated with a new revision.
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Application'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+  /v1/applications/{applicationId}/submission:
+    post:
+      operationId: submitApplication
+      summary: Validate and durably submit the current application revision
+      parameters:
+        - $ref: '#/components/parameters/ApplicationId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedRevision]
+              properties:
+                expectedRevision:
+                  type: integer
+                  minimum: 1
+      responses:
+        '202':
+          description: Accepted revision committed and ApplicationSubmitted event queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubmissionAccepted'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '409':
+          description: Draft changed or was already submitted.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Required application fields or evidence are not complete.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /v1/applications/{applicationId}/evidence:
+    post:
+      operationId: registerEvidenceReference
+      summary: Register an opaque, already-scanned Blob Store evidence reference
+      parameters:
+        - $ref: '#/components/parameters/ApplicationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EvidenceReferenceRequest'
+      responses:
+        '201':
+          description: Evidence reference attached to the draft.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvidenceReference'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+components:
+  securitySchemes:
+    OAuth2:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: /oauth2/token
+          scopes:
+            application:write: Create and update own tenant applications.
+            application:read: Read authorized applications.
+  parameters:
+    ApplicationId:
+      name: applicationId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
+  responses:
+    Problem:
+      description: RFC 7807 Problem Details.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+  schemas:
+    CreateApplicationRequest:
+      type: object
+      additionalProperties: false
+      required: [business]
+      properties:
+        business:
+          $ref: '#/components/schemas/BusinessProfile'
+    UpdateApplicationRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        business:
+          $ref: '#/components/schemas/BusinessProfile'
+        owners:
+          type: array
+          items:
+            $ref: '#/components/schemas/OwnerProfile'
+          maxItems: 20
+        settlementProfileRef:
+          type: [string, 'null']
+          description: Opaque token-provider reference; never a raw bank account.
+    BusinessProfile:
+      type: object
+      additionalProperties: false
+      required: [legalName, countryCode, entityType]
+      properties:
+        legalName:
+          type: string
+          minLength: 1
+          maxLength: 200
+        countryCode:
+          type: string
+          pattern: '^[A-Z]{2}$'
+        entityType:
+          type: string
+          enum: [SOLE_PROPRIETOR, PARTNERSHIP, CORPORATION, NON_PROFIT, OTHER]
+        registrationReference:
+          type: string
+          maxLength: 100
+    OwnerProfile:
+      type: object
+      additionalProperties: false
+      required: [ownerReference]
+      properties:
+        ownerReference:
+          type: string
+          format: uuid
+        evidenceReferenceIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+          maxItems: 20
+    Application:
+      type: object
+      additionalProperties: false
+      required: [applicationId, revision, status, createdAt, updatedAt]
+      properties:
+        applicationId:
+          type: string
+          format: uuid
+        revision:
+          type: integer
+          minimum: 1
+        status:
+          type: string
+          enum: [DRAFT, SUBMITTED, CLOSED]
+        business:
+          $ref: '#/components/schemas/BusinessProfile'
+        evidenceReferences:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvidenceReference'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    ApplicationPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Application'
+        nextCursor:
+          type: [string, 'null']
+    EvidenceReferenceRequest:
+      type: object
+      additionalProperties: false
+      required: [objectReference, evidenceType]
+      properties:
+        objectReference:
+          type: string
+          minLength: 1
+          maxLength: 256
+        evidenceType:
+          type: string
+          enum: [BUSINESS_REGISTRATION, OWNERSHIP_PROOF, IDENTITY_PROOF, ADDRESS_PROOF, OTHER_APPROVED]
+    EvidenceReference:
+      type: object
+      additionalProperties: false
+      required: [evidenceReferenceId, evidenceType, scanStatus]
+      properties:
+        evidenceReferenceId:
+          type: string
+          format: uuid
+        evidenceType:
+          type: string
+        scanStatus:
+          type: string
+          enum: [PENDING, CLEAN, REJECTED]
+    SubmissionAccepted:
+      type: object
+      required: [applicationId, revision, status, submittedAt, correlationId]
+      properties:
+        applicationId:
+          type: string
+          format: uuid
+        revision:
+          type: integer
+        status:
+          const: SUBMITTED
+        submittedAt:
+          type: string
+          format: date-time
+        correlationId:
+          type: string
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
+        correlationId:
+          type: string
+        errors:
+          type: array
+          items:
+            type: object
+            required: [code, message]
+            properties:
+              field:
+                type: string
+              code:
+                type: string
+              message:
+                type: string

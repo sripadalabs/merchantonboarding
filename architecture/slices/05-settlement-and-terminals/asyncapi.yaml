@@ -1,0 +1,196 @@
+asyncapi: 2.6.0
+info:
+  title: Settlement & Terminals Messaging
+  version: 1.0.0
+  description: Bank validation and terminal setup commands and normalized outcomes.
+defaultContentType: application/cloudevents+json
+channels:
+  acquirer.onboarding.settlement.commands.v1:
+    description: Orchestrator setup and cancellation intents.
+    subscribe:
+      operationId: consumeSetupCommand
+      message:
+        oneOf:
+          - $ref: '#/components/messages/ValidateSettlementBank'
+          - $ref: '#/components/messages/RequestTerminal'
+          - $ref: '#/components/messages/CancelSetupOperation'
+  acquirer.onboarding.settlement.events.v1:
+    description: Committed bank validation and terminal request outcomes.
+    publish:
+      operationId: publishSetupOutcome
+      message:
+        oneOf:
+          - $ref: '#/components/messages/SettlementBankValidated'
+          - $ref: '#/components/messages/SettlementBankValidationFailed'
+          - $ref: '#/components/messages/TerminalRequestAccepted'
+          - $ref: '#/components/messages/TerminalRequestFailed'
+components:
+  messages:
+    ValidateSettlementBank:
+      name: ValidateSettlementBank
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/ValidateSettlementBank'
+    RequestTerminal:
+      name: RequestTerminal
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/RequestTerminal'
+    CancelSetupOperation:
+      name: CancelSetupOperation
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/CancelSetupOperation'
+    SettlementBankValidated:
+      name: SettlementBankValidated
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/BankOutcome'
+    SettlementBankValidationFailed:
+      name: SettlementBankValidationFailed
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/BankOutcome'
+    TerminalRequestAccepted:
+      name: TerminalRequestAccepted
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/TerminalOutcome'
+    TerminalRequestFailed:
+      name: TerminalRequestFailed
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/TerminalOutcome'
+  schemas:
+    Envelope:
+      type: object
+      required: [specversion, id, source, type, time, datacontenttype, correlationid, sagaid, idempotencykey, tenantid, data]
+      properties:
+        specversion:
+          const: '1.0'
+        id:
+          type: string
+          format: uuid
+        source:
+          type: string
+          format: uri
+        type:
+          type: string
+        time:
+          type: string
+          format: date-time
+        datacontenttype:
+          const: application/json
+        correlationid:
+          type: string
+        sagaid:
+          type: string
+          format: uuid
+        idempotencykey:
+          type: string
+        tenantid:
+          type: string
+        causationid:
+          type: string
+        data:
+          type: object
+    ValidateSettlementBank:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [applicationId, settlementProfileId]
+              properties:
+                applicationId:
+                  type: string
+                  format: uuid
+                settlementProfileId:
+                  type: string
+                  format: uuid
+                deadlineAt:
+                  type: string
+                  format: date-time
+    RequestTerminal:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [applicationId, merchantId, profileCode, quantity]
+              properties:
+                applicationId:
+                  type: string
+                  format: uuid
+                merchantId:
+                  type: string
+                  format: uuid
+                profileCode:
+                  type: string
+                  pattern: '^[A-Z0-9_-]{1,40}$'
+                quantity:
+                  type: integer
+                  minimum: 1
+                  maximum: 1000
+    CancelSetupOperation:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [operationId, reasonCode]
+              properties:
+                operationId:
+                  type: string
+                  format: uuid
+                reasonCode:
+                  type: string
+    BankOutcome:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [applicationId, settlementProfileId, outcome]
+              properties:
+                applicationId:
+                  type: string
+                  format: uuid
+                settlementProfileId:
+                  type: string
+                  format: uuid
+                outcome:
+                  type: string
+                  enum: [VALIDATED, FAILED]
+                reasonCode:
+                  type: string
+                completedAt:
+                  type: string
+                  format: date-time
+    TerminalOutcome:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [applicationId, requestId, outcome]
+              properties:
+                applicationId:
+                  type: string
+                  format: uuid
+                requestId:
+                  type: string
+                  format: uuid
+                outcome:
+                  type: string
+                  enum: [ACCEPTED, FAILED]
+                reasonCode:
+                  type: string
+                completedAt:
+                  type: string
+                  format: date-time

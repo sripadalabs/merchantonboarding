@@ -1,0 +1,193 @@
+asyncapi: 2.6.0
+info:
+  title: Underwriting & Risk Messaging
+  version: 1.0.0
+  description: Assessment commands and normalized underwriting decisions.
+defaultContentType: application/cloudevents+json
+channels:
+  acquirer.onboarding.underwriting.commands.v1:
+    description: Orchestrator requests for assessment and review routing.
+    subscribe:
+      operationId: consumeUnderwritingCommand
+      message:
+        oneOf:
+          - $ref: '#/components/messages/AssessApplication'
+          - $ref: '#/components/messages/CreateManualReviewTask'
+          - $ref: '#/components/messages/CancelAssessment'
+  acquirer.onboarding.compliance.events.v1:
+    description: Normalized verification outcomes used as assessment inputs.
+    subscribe:
+      operationId: consumeComplianceFact
+      message:
+        $ref: '#/components/messages/ComplianceOutcome'
+  acquirer.onboarding.underwriting.events.v1:
+    description: Final and escalated underwriting decisions.
+    publish:
+      operationId: publishUnderwritingOutcome
+      message:
+        $ref: '#/components/messages/UnderwritingOutcome'
+components:
+  messages:
+    AssessApplication:
+      name: AssessApplication
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/AssessApplication'
+    CreateManualReviewTask:
+      name: CreateManualReviewTask
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/CreateManualReviewTask'
+    CancelAssessment:
+      name: CancelAssessment
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/CancelAssessment'
+    ComplianceOutcome:
+      name: ComplianceOutcome
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/ComplianceOutcome'
+    UnderwritingOutcome:
+      name: UnderwritingOutcome
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/UnderwritingOutcome'
+  schemas:
+    Envelope:
+      type: object
+      required: [specversion, id, source, type, time, datacontenttype, correlationid, sagaid, idempotencykey, tenantid, data]
+      properties:
+        specversion:
+          const: '1.0'
+        id:
+          type: string
+          format: uuid
+        source:
+          type: string
+          format: uri
+        type:
+          type: string
+        time:
+          type: string
+          format: date-time
+        datacontenttype:
+          const: application/json
+        correlationid:
+          type: string
+        sagaid:
+          type: string
+          format: uuid
+        idempotencykey:
+          type: string
+        tenantid:
+          type: string
+        causationid:
+          type: string
+        data:
+          type: object
+    AssessApplication:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [applicationId, applicationRevision, policyVersion]
+              properties:
+                applicationId:
+                  type: string
+                  format: uuid
+                applicationRevision:
+                  type: integer
+                  minimum: 1
+                policyVersion:
+                  type: string
+    CreateManualReviewTask:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [applicationId, stage, reasonCode]
+              properties:
+                applicationId:
+                  type: string
+                  format: uuid
+                stage:
+                  type: string
+                  const: UNDERWRITING
+                reasonCode:
+                  type: string
+    CancelAssessment:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [assessmentId, reasonCode]
+              properties:
+                assessmentId:
+                  type: string
+                  format: uuid
+                reasonCode:
+                  type: string
+    ComplianceOutcome:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [applicationId, stage, outcome]
+              properties:
+                applicationId:
+                  type: string
+                  format: uuid
+                stage:
+                  type: string
+                  enum: [KYB, KYC]
+                outcome:
+                  type: string
+                  enum: [PASSED, FAILED, REMEDIATION_REQUIRED, MANUAL_REVIEW]
+                reasonCodes:
+                  type: array
+                  items:
+                    type: string
+    UnderwritingOutcome:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            type:
+              type: string
+              enum:
+                - com.acquirer.onboarding.underwriting.underwriting-approved.v1
+                - com.acquirer.onboarding.underwriting.underwriting-declined.v1
+                - com.acquirer.onboarding.underwriting.underwriting-manual-review.v1
+            data:
+              type: object
+              required: [applicationId, applicationRevision, decisionId, decision, policyVersion]
+              properties:
+                applicationId:
+                  type: string
+                  format: uuid
+                applicationRevision:
+                  type: integer
+                decisionId:
+                  type: string
+                  format: uuid
+                decision:
+                  type: string
+                  enum: [APPROVED, DECLINED, MANUAL_REVIEW]
+                policyVersion:
+                  type: string
+                reasonCodes:
+                  type: array
+                  items:
+                    type: string
+                actorType:
+                  type: string
+                  enum: [POLICY, UNDERWRITER]

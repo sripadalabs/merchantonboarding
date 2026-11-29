@@ -1,0 +1,146 @@
+asyncapi: 2.6.0
+info:
+  title: MID Provisioning Messaging
+  version: 1.0.0
+  description: Idempotent acquirer MID provisioning commands and normalized outcomes.
+defaultContentType: application/cloudevents+json
+channels:
+  acquirer.onboarding.provisioning.commands.v1:
+    description: Provisioning and cancellation intents from the orchestrator.
+    subscribe:
+      operationId: consumeProvisioningCommand
+      message:
+        oneOf:
+          - $ref: '#/components/messages/ProvisionMID'
+          - $ref: '#/components/messages/CancelProvisioning'
+  acquirer.onboarding.provisioning.events.v1:
+    description: Committed provisioning request outcomes.
+    publish:
+      operationId: publishProvisioningOutcome
+      message:
+        oneOf:
+          - $ref: '#/components/messages/MIDProvisioned'
+          - $ref: '#/components/messages/ProvisioningFailed'
+          - $ref: '#/components/messages/ProvisioningException'
+components:
+  messages:
+    ProvisionMID:
+      name: ProvisionMID
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/ProvisionMID'
+    CancelProvisioning:
+      name: CancelProvisioning
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/CancelProvisioning'
+    MIDProvisioned:
+      name: MIDProvisioned
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/ProvisioningOutcome'
+    ProvisioningFailed:
+      name: ProvisioningFailed
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/ProvisioningOutcome'
+    ProvisioningException:
+      name: ProvisioningException
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/ProvisioningOutcome'
+  schemas:
+    Envelope:
+      type: object
+      required: [specversion, id, source, type, time, datacontenttype, correlationid, sagaid, idempotencykey, tenantid, data]
+      properties:
+        specversion:
+          const: '1.0'
+        id:
+          type: string
+          format: uuid
+        source:
+          type: string
+          format: uri
+        type:
+          type: string
+        time:
+          type: string
+          format: date-time
+        datacontenttype:
+          const: application/json
+        correlationid:
+          type: string
+        sagaid:
+          type: string
+          format: uuid
+        idempotencykey:
+          type: string
+        tenantid:
+          type: string
+        causationid:
+          type: string
+        data:
+          type: object
+    ProvisionMID:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [applicationId, applicationRevision, decisionId]
+              properties:
+                applicationId:
+                  type: string
+                  format: uuid
+                applicationRevision:
+                  type: integer
+                decisionId:
+                  type: string
+                  format: uuid
+                merchantProfileRef:
+                  type: string
+                  description: Opaque reference to approved merchant details.
+    CancelProvisioning:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [requestId, reasonCode]
+              properties:
+                requestId:
+                  type: string
+                  format: uuid
+                reasonCode:
+                  type: string
+    ProvisioningOutcome:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [requestId, applicationId, outcome, attempt]
+              properties:
+                requestId:
+                  type: string
+                  format: uuid
+                applicationId:
+                  type: string
+                  format: uuid
+                outcome:
+                  type: string
+                  enum: [PROVISIONED, FAILED, EXCEPTION]
+                attempt:
+                  type: integer
+                merchantId:
+                  type: string
+                  format: uuid
+                reasonCode:
+                  type: string
+                completedAt:
+                  type: string
+                  format: date-time

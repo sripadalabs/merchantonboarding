@@ -1,0 +1,198 @@
+asyncapi: 2.6.0
+info:
+  title: KYB/KYC Compliance Messaging
+  version: 1.0.0
+  description: Verification commands consumed and normalized compliance outcomes published.
+defaultContentType: application/cloudevents+json
+channels:
+  acquirer.onboarding.compliance.commands.v1:
+    description: Orchestrator intents for verification and remediation.
+    subscribe:
+      operationId: consumeComplianceCommand
+      message:
+        oneOf:
+          - $ref: '#/components/messages/StartKYBVerification'
+          - $ref: '#/components/messages/StartKYCVerification'
+          - $ref: '#/components/messages/RequestRemediation'
+          - $ref: '#/components/messages/CancelProviderOperation'
+  acquirer.onboarding.compliance.events.v1:
+    description: Normalized verification and evidence lifecycle facts.
+    publish:
+      operationId: publishComplianceEvent
+      message:
+        oneOf:
+          - $ref: '#/components/messages/VerificationOutcome'
+          - $ref: '#/components/messages/RemediationEvidenceReceived'
+components:
+  messages:
+    StartKYBVerification:
+      name: StartKYBVerification
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/StartVerification'
+    StartKYCVerification:
+      name: StartKYCVerification
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/StartVerification'
+    RequestRemediation:
+      name: RequestRemediation
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/RequestRemediation'
+    CancelProviderOperation:
+      name: CancelProviderOperation
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/CancelProviderOperation'
+    VerificationOutcome:
+      name: VerificationOutcome
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/VerificationOutcome'
+    RemediationEvidenceReceived:
+      name: RemediationEvidenceReceived
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/RemediationEvidenceReceived'
+  schemas:
+    Envelope:
+      type: object
+      required: [specversion, id, source, type, time, datacontenttype, correlationid, sagaid, idempotencykey, tenantid, data]
+      properties:
+        specversion:
+          const: '1.0'
+        id:
+          type: string
+          format: uuid
+        source:
+          type: string
+          format: uri
+        type:
+          type: string
+        time:
+          type: string
+          format: date-time
+        datacontenttype:
+          const: application/json
+        correlationid:
+          type: string
+        sagaid:
+          type: string
+          format: uuid
+        idempotencykey:
+          type: string
+        tenantid:
+          type: string
+        causationid:
+          type: string
+        data:
+          type: object
+    StartVerification:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [applicationId, stage, attempt, deadlineAt, policyVersion]
+              properties:
+                applicationId:
+                  type: string
+                  format: uuid
+                stage:
+                  type: string
+                  enum: [KYB, KYC]
+                attempt:
+                  type: integer
+                  minimum: 1
+                deadlineAt:
+                  type: string
+                  format: date-time
+                policyVersion:
+                  type: string
+                evidenceReferenceIds:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+    RequestRemediation:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [applicationId, evidenceCodes, dueAt]
+              properties:
+                applicationId:
+                  type: string
+                  format: uuid
+                evidenceCodes:
+                  type: array
+                  uniqueItems: true
+                  items:
+                    type: string
+                dueAt:
+                  type: string
+                  format: date-time
+    CancelProviderOperation:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [applicationId, providerCorrelation]
+              properties:
+                applicationId:
+                  type: string
+                  format: uuid
+                providerCorrelation:
+                  type: string
+    VerificationOutcome:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [applicationId, stage, attempt, outcome, policyVersion]
+              properties:
+                applicationId:
+                  type: string
+                  format: uuid
+                stage:
+                  type: string
+                  enum: [KYB, KYC]
+                attempt:
+                  type: integer
+                outcome:
+                  type: string
+                  enum: [PASSED, FAILED, REMEDIATION_REQUIRED, MANUAL_REVIEW]
+                policyVersion:
+                  type: string
+                reasonCodes:
+                  type: array
+                  items:
+                    type: string
+    RemediationEvidenceReceived:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [applicationId, evidenceReferenceIds, receivedAt]
+              properties:
+                applicationId:
+                  type: string
+                  format: uuid
+                evidenceReferenceIds:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                receivedAt:
+                  type: string
+                  format: date-time
